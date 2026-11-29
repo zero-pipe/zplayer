@@ -154,6 +154,7 @@ private:
     QSplitter *m_bodySplitter = nullptr;  // tree | grid | right dock | reopen strip
     bool m_dockCollapsed = true;          // right dock starts collapsed (max video area)
     bool m_liveDockCollapsed = true;      // user's preference for the live PTZ dock
+    bool m_pbDockCollapsed = true;        // user's preference for the playback clip dock (default collapsed)
     int m_dockWidth = 320;                // last expanded dock width
     int m_fitTries = 0;                   // bounded retries for the 16:9 startup fit
     TrainingToolWindow *m_trainTool = nullptr;

@@ -38,6 +38,22 @@
 
 namespace zp {
 
+namespace {
+// 底部固定条图标：随主题取色（浅色主题深图标、深色主题浅图标），
+// 选中/激活态用品牌色，关闭等危险动作用 danger。
+QIcon themedBarGlyph(icons::Glyph g, bool danger = false)
+{
+    const ThemeTokens &t = ThemeManager::instance().tokens();
+    const QColor rest = t.text2;
+    const QColor active = danger ? t.danger : t.accent;
+    QIcon ic;
+    ic.addPixmap(icons::glyph(g, rest, 18), QIcon::Normal, QIcon::Off);
+    ic.addPixmap(icons::glyph(g, active, 18), QIcon::Normal, QIcon::On);
+    ic.addPixmap(icons::glyph(g, active, 18), QIcon::Active, QIcon::Off);
+    return ic;
+}
+} // namespace
+
 VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
                      QWidget *parent)
     : QWidget(parent)
@@ -133,10 +149,22 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
     // --- Floating glass control bar over the video ---
     buildControlBar();
 
+    // 主题切换时，底部固定条里用代码绘制的图标（pixmap）不会自动跟随 QSS，
+    // 这里手动重绘一次，保证浅色主题深图标 / 深色主题浅图标。
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
+            this, &VideoTile::refreshFooterIcons);
+
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
     vl->addWidget(stageWidget, 1);
+    // 底部固定条：回放进度条（VOD 时显示）在操作条之上，均为画面下方的独立行。
+    if (m_transportBar) {
+        vl->addWidget(m_transportBar);
+    }
+    if (m_footer) {
+        vl->addWidget(m_footer);
+    }
 
     // 直播自愈定时器：首帧看门狗 + 重连退避。仅直播生效。
     m_firstFrameTimer = new QTimer(this);
@@ -565,7 +593,9 @@ void VideoTile::buildControlBar()
         return;
     }
     // 底部：播放器操作条（名称 / 放大 / 锐化 / 降噪 / 抓图 / 单画面 / 关闭）
-    m_footer = new QWidget(m_video);
+    // 父控件是瓦片本身（不是视频面）：它作为布局里的独立底行，位于画面下方，
+    // 画面高度只到它的上边缘，不会盖住画面内容。
+    m_footer = new QWidget(this);
     m_footer->setObjectName(QStringLiteral("TileBar"));
     m_footer->setAttribute(Qt::WA_StyledBackground, true);
     m_footer->installEventFilter(this);
@@ -599,6 +629,13 @@ void VideoTile::buildControlBar()
         b->setIcon(barIcon(g));
         b->setIconSize(QSize(18, 18));
     };
+    // 底部固定条按钮：记下 glyph + danger，图标随主题重绘（见 refreshFooterIcons）。
+    auto dressFooter = [](QToolButton *b, icons::Glyph g, bool danger = false) {
+        b->setProperty("zGlyph", int(g));
+        b->setProperty("zDanger", danger);
+        b->setIcon(themedBarGlyph(g, danger));
+        b->setIconSize(QSize(18, 18));
+    };
     auto addSep = [this, row]() {
         auto *line = new QFrame(m_footer);
         line->setObjectName(QStringLiteral("BarSep"));
@@ -628,7 +665,7 @@ void VideoTile::buildControlBar()
     m_hasTransport = m_player && m_player->supportsPlaybackControl();
 
     // ---- transport row (own row, above the action bar, VOD only) ----
-    m_transportBar = new QWidget(m_video);
+    m_transportBar = new QWidget(this);
     m_transportBar->setObjectName(QStringLiteral("TileBar"));
     m_transportBar->setAttribute(Qt::WA_StyledBackground, true);
     auto *trow = new QHBoxLayout(m_transportBar);
@@ -640,7 +677,8 @@ void VideoTile::buildControlBar()
         m_playBtn->setObjectName(QStringLiteral("BarPlay"));
         m_playBtn->setCursor(Qt::PointingHandCursor);
         m_playBtn->setFocusPolicy(Qt::NoFocus);
-        m_playBtn->setIcon(QIcon(icons::playPause(false, QColor(0xD5DEEA), 15)));
+        m_playBtn->setIcon(QIcon(icons::playPause(
+            false, ThemeManager::instance().tokens().text2, 15)));
         m_playBtn->setIconSize(QSize(15, 15));
         m_playBtn->setToolTip(tr("播放 / 暂停"));
         connect(m_playBtn, &QToolButton::clicked, this, [this]() {
@@ -793,7 +831,7 @@ void VideoTile::buildControlBar()
 
     // ---- right group 2: picture ----
     m_zoomBtn = makeBtn(tr("放大"));
-    dressBtn(m_zoomBtn, icons::Magnify);
+    dressFooter(m_zoomBtn, icons::Magnify);
     m_zoomBtn->setToolTip(tr("放大"));
     m_zoomBtn->setEnabled(m_player && m_player->supportsVideoCrop());
     connect(m_zoomBtn, &QToolButton::clicked, this, [this]() {
@@ -801,7 +839,7 @@ void VideoTile::buildControlBar()
     });
 
     m_sharpenBtn = makeBtn(tr("增画质"));
-    dressBtn(m_sharpenBtn, icons::Sparkle);
+    dressFooter(m_sharpenBtn, icons::Sparkle);
     m_sharpenBtn->setCheckable(true);
     m_sharpenBtn->setToolTip(tr("增画质"));
     connect(m_sharpenBtn, &QToolButton::toggled, this, [this](bool on) {
@@ -814,7 +852,7 @@ void VideoTile::buildControlBar()
 
     // Voice denoising: rnnoise through the engine's audio filter chain.
     m_denoiseBtn = makeBtn(tr("去噪点"));
-    dressBtn(m_denoiseBtn, icons::Wave);
+    dressFooter(m_denoiseBtn, icons::Wave);
     m_denoiseBtn->setCheckable(true);
     m_denoiseBtn->setToolTip(tr("去噪点"));
     m_denoiseBtn->setEnabled(m_player && m_player->supportsDenoise());
@@ -849,14 +887,14 @@ void VideoTile::buildControlBar()
     });
 
     m_snapBtn = makeBtn(tr("抓图"));
-    dressBtn(m_snapBtn, icons::Snapshot);
+    dressFooter(m_snapBtn, icons::Snapshot);
     m_snapBtn->setToolTip(tr("抓图"));
     connect(m_snapBtn, &QToolButton::clicked, this, &VideoTile::takeSnapshot);
 
     // ---- picture fit / aspect: 自适应(默认, 保留黑边完整OSD) / 铺满 / 16:9 / 4:3
     // 位置：底部条右侧、单画面(全屏)按钮左侧，向上弹出菜单。
     m_ratioBtn = makeBtn(tr("画面比例"));
-    dressBtn(m_ratioBtn, icons::AspectFit);
+    dressFooter(m_ratioBtn, icons::AspectFit);
     m_ratioBtn->setToolTip(tr("画面比例"));
     m_ratioBtn->setPopupMode(QToolButton::InstantPopup);
     m_ratioMenu = new QMenu(m_ratioBtn);
@@ -932,8 +970,7 @@ void VideoTile::buildControlBar()
 
     auto *maxBtn = new QToolButton(m_footer);
     maxBtn->setObjectName(QStringLiteral("BarBtn"));
-    maxBtn->setIcon(barIcon(icons::Expand));
-    maxBtn->setIconSize(QSize(18, 18));
+    dressFooter(maxBtn, icons::Expand);
     maxBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
     maxBtn->setToolTip(tr("单画面"));
     maxBtn->setCursor(Qt::PointingHandCursor);
@@ -945,8 +982,7 @@ void VideoTile::buildControlBar()
     auto *closeBtn = new QToolButton(m_footer);
     closeBtn->setObjectName(QStringLiteral("BarBtn"));
     closeBtn->setProperty("role", QStringLiteral("close"));
-    closeBtn->setIcon(barIcon(icons::Close, true));
-    closeBtn->setIconSize(QSize(18, 18));
+    dressFooter(closeBtn, icons::Close, true);
     closeBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
     closeBtn->setToolTip(tr("关闭"));
     closeBtn->setCursor(Qt::PointingHandCursor);
@@ -1032,25 +1068,15 @@ void VideoTile::maybeShowHint()
 
 void VideoTile::positionControlBar()
 {
-    if (!m_video || !m_footer) {
+    if (!m_video) {
         return;
     }
     const QRect r = m_video->rect();
-    // 设计稿：窗格无头部，底部播放器条常驻，顶部 AI 条默认半透明悬浮；
-    // 小窗格只把 transport（回放进度条）收进 hover，避免 16 宫格太挤。
+    // 底部操作条/回放进度条已是画面下方的独立布局行，不再覆盖画面，这里只负责：
+    //   - 顶部 AI 条仍悬浮在画面右上角；
+    //   - 小窗格里把回放进度条收进 hover（避免 16 宫格太挤）。
     const bool small = r.width() < 380 || r.height() < 150;
     const int margin = 8;
-    // 画面铺满整个窗格（无黑边），所以底部条也改成悬浮玻璃条：离边 8px、
-    // 圆角、半透明，悬停窗格时加深到接近不透明，保证文字可读。
-    const int fh = qMax(30, m_footer->sizeHint().height());
-    const int fy = r.height() - fh - margin;
-    const int fw = qMax(60, r.width() - 2 * margin);
-    m_footer->setGeometry(qMax(0, (r.width() - fw) / 2), fy, fw, fh);
-    m_footer->setProperty("hovered", m_hovered);
-    m_footer->style()->unpolish(m_footer);
-    m_footer->style()->polish(m_footer);
-    m_footer->show();
-    m_footer->raise();
 
     if (m_aiBar) {
         const int ah = m_aiBar->sizeHint().height();
@@ -1064,27 +1090,19 @@ void VideoTile::positionControlBar()
         m_aiBar->raise();
     }
 
-    // Transport lives on its own row above the action bar, and only exists for
-    // on-demand playback: live preview has no seekable timeline.
+    // 回放进度条只在点播播放时出现；直播没有可拖拽时间轴。
     const bool showTransport = m_transportBar && m_hasTransport && m_isVod
                                && (!small || m_hovered);
+    if (m_transportBar) {
+        m_transportBar->setVisible(showTransport);
+    }
 
+    // 一次性使用提示：浮在画面底部居中。
     if (m_hint) {
         m_hint->adjustSize();
-        const int top = (showTransport && m_transportBar->isVisible())
-                            ? m_transportBar->geometry().top() : fy;
         m_hint->move(qMax(margin, (r.width() - m_hint->width()) / 2),
-                     qMax(margin, top - m_hint->height() - 8));
+                     qMax(margin, r.height() - m_hint->height() - margin));
         m_hint->raise();
-    }
-    if (showTransport) {
-        const int th = qMax(30, m_transportBar->sizeHint().height());
-        const int tw = qMax(120, r.width() - 2 * margin);
-        m_transportBar->setGeometry(margin, fy - th - 6, tw, th);
-        m_transportBar->show();
-        m_transportBar->raise();
-    } else if (m_transportBar) {
-        m_transportBar->hide();
     }
 
     // The bars above were just raised; keep the selection ring on top of them.
@@ -1099,9 +1117,10 @@ void VideoTile::updateMuteUi()
         return;
     }
     // Rest = speaker with waves, active/checked = crossed-out speaker, both in
-    // the same two-tone scheme as the other bar actions.
-    const QColor rest(0xC7, 0xCD, 0xD4);
-    const QColor active(0x8A, 0xB4, 0xF8);
+    // the same two-tone scheme as the other bottom-bar actions (theme-aware).
+    const ThemeTokens &t = ThemeManager::instance().tokens();
+    const QColor rest = t.text2;
+    const QColor active = t.accent;
     QIcon ic;
     ic.addPixmap(icons::glyph(icons::VolumeOn, rest, 18), QIcon::Normal, QIcon::Off);
     ic.addPixmap(icons::glyph(icons::VolumeOff, active, 18), QIcon::Normal, QIcon::On);
@@ -1109,6 +1128,24 @@ void VideoTile::updateMuteUi()
     m_muteBtn->setIcon(ic);
     m_muteBtn->setIconSize(QSize(18, 18));
     m_muteBtn->setToolTip(m_muted ? tr("取消静音") : tr("静音"));
+}
+
+void VideoTile::refreshFooterIcons()
+{
+    // Re-render every bottom-bar glyph with the current theme palette. Buttons
+    // remember their glyph in the "zGlyph" property when dressed.
+    if (m_footer) {
+        const QList<QToolButton *> btns = m_footer->findChildren<QToolButton *>();
+        for (QToolButton *b : btns) {
+            const QVariant g = b->property("zGlyph");
+            if (g.isValid()) {
+                b->setIcon(themedBarGlyph(icons::Glyph(g.toInt()),
+                                          b->property("zDanger").toBool()));
+            }
+        }
+    }
+    updateMuteUi();
+    updateTransportUi();
 }
 
 void VideoTile::updateEvidenceBadge()
@@ -1309,8 +1346,9 @@ void VideoTile::updateTransportUi()
         // which is what flips the icon (the tile's own state only tracks the
         // higher-level display states).
         const bool playing = m_player && m_player->state() == MediaState::Playing;
+        const ThemeTokens &t = ThemeManager::instance().tokens();
         m_playBtn->setIcon(QIcon(icons::playPause(
-            playing, playing ? QColor(0x2F, 0x81, 0xF7) : QColor(0xD5, 0xDE, 0xEA), 15)));
+            playing, playing ? t.accent : t.text2, 15)));
         m_playBtn->setToolTip(playing ? tr("暂停") : tr("播放"));
     }
 }

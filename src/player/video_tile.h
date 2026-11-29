@@ -176,6 +176,8 @@ private:
     void refreshSelectionStyle();
     void updateSelectionRing();
     void updateMuteUi();
+    // Re-render bottom-bar pixmap icons with the current theme palette.
+    void refreshFooterIcons();
     void takeSnapshot();
 
     // 直播自愈（对齐网页端）：GB 等推流起流慢/断流时，自动重连而不是等用户点「重试」。

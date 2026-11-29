@@ -772,24 +772,7 @@ void PlayerWindow::buildUi()
         auto *lrLay = new QVBoxLayout(liveRight);
         lrLay->setContentsMargins(0, 0, 0, 0);
         lrLay->setSpacing(0);
-        auto *lrHead = new QWidget(liveRight);
-        lrHead->setObjectName(QStringLiteral("PanelHeaderBar"));
-        lrHead->setFixedHeight(42);
-        auto *lrHeadLay = new QHBoxLayout(lrHead);
-        lrHeadLay->setContentsMargins(12, 0, 12, 0);
-        auto *lrTitle = new QLabel(tr("云台"), lrHead);
-        lrTitle->setObjectName(QStringLiteral("PanelHeaderTitle"));
-        lrHeadLay->addWidget(lrTitle);
-        lrHeadLay->addStretch(1);
-        auto *collapseBtn = new QToolButton(lrHead);
-        collapseBtn->setObjectName(QStringLiteral("IconBtn"));
-        collapseBtn->setIcon(QIcon(icons::chevron(true,
-                                                  ThemeManager::instance().tokens().text2, 14)));
-        collapseBtn->setCursor(Qt::PointingHandCursor);
-        collapseBtn->setToolTip(tr("收起云台面板"));
-        connect(collapseBtn, &QToolButton::clicked, this, &PlayerWindow::collapseToolDock);
-        lrHeadLay->addWidget(collapseBtn);
-        lrLay->addWidget(lrHead);
+        // 不再设置标题表头：收起/展开由右侧边缘的箭头细条完成（见 m_dockReopen）。
         lrLay->addWidget(m_ptz, 1);
     }
 
@@ -800,16 +783,7 @@ void PlayerWindow::buildUi()
         auto *prl = new QVBoxLayout(pbRight);
         prl->setContentsMargins(0, 0, 0, 0);
         prl->setSpacing(0);
-        auto *pbHead = new QWidget(pbRight);
-        pbHead->setObjectName(QStringLiteral("PanelHeaderBar"));
-        pbHead->setFixedHeight(42);
-        auto *pbHeadLay = new QHBoxLayout(pbHead);
-        pbHeadLay->setContentsMargins(12, 0, 12, 0);
-        m_pbSegHeader = new QLabel(tr("录像片段列表"), pbHead);
-        m_pbSegHeader->setObjectName(QStringLiteral("PanelHeaderTitle"));
-        pbHeadLay->addWidget(m_pbSegHeader);
-        pbHeadLay->addStretch(1);
-        prl->addWidget(pbHead);
+        // 不再设置标题表头：收起/展开由右侧边缘的箭头细条完成（见 m_dockReopen）。
 
         auto *pbBody = new QWidget(pbRight);
         auto *pbBodyLay = new QVBoxLayout(pbBody);
@@ -839,7 +813,7 @@ void PlayerWindow::buildUi()
     rightStack->addWidget(m_liveRight);
     rightStack->addWidget(pbRight);
 
-    // Slim strip shown while the dock is collapsed; one click restores it.
+    // 右侧边缘的箭头细条：常驻显示，箭头方向随面板开合翻转，点击切换收起/展开。
     m_dockReopen = new DockStripButton(body);
     m_dockReopen->setObjectName(QStringLiteral("DockReopen"));
     m_dockReopen->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -847,10 +821,15 @@ void PlayerWindow::buildUi()
                                                ThemeManager::instance().tokens().text2, 16)));
     m_dockReopen->setIconSize(QSize(16, 16));
     m_dockReopen->setCursor(Qt::PointingHandCursor);
-    m_dockReopen->setToolTip(tr("展开云台面板"));
+    m_dockReopen->setToolTip(tr("展开面板"));
     m_dockReopen->setFixedWidth(36);
-    m_dockReopen->setVisible(false);
-    connect(m_dockReopen, &QToolButton::clicked, this, &PlayerWindow::expandToolDock);
+    connect(m_dockReopen, &QToolButton::clicked, this, [this]() {
+        if (m_dockCollapsed) {
+            expandToolDock();
+        } else {
+            collapseToolDock();
+        }
+    });
 
     auto *splitter = new QSplitter(Qt::Horizontal, body);
     splitter->setObjectName(QStringLiteral("BodySplitter"));
@@ -999,22 +978,26 @@ void PlayerWindow::setDockCollapsed(bool collapsed)
         return;
     }
     const QList<int> sz = m_bodySplitter->sizes();
+    const int stripW = 36;   // 右侧边缘箭头细条常驻宽度
     if (collapsed) {
         if (sz.size() == 4 && sz.at(2) > 0) {
             m_dockWidth = sz.at(2);
         }
         m_dockCollapsed = true;
-        m_bodySplitter->setSizes({sz.value(0, 280), sz.value(1, 840), 0, 36});
+        m_bodySplitter->setSizes({sz.value(0, 280), sz.value(1, 840), 0, stripW});
         m_rightStack->hide();
-        m_dockReopen->show();
     } else {
         m_dockCollapsed = false;
-        m_dockReopen->hide();
         const int target = qBound(240, m_dockWidth, 380);
-        const int middle = qMax(0, sz.value(1, 840) + sz.value(3, 36) - target);
-        m_bodySplitter->setSizes({sz.value(0, 280), middle, target, 0});
+        const int middle = qMax(0, sz.value(1, 840) + sz.value(2, 0) - target);
+        m_bodySplitter->setSizes({sz.value(0, 280), middle, target, stripW});
         m_rightStack->show();
     }
+    // 细条始终可见，箭头指向反映当前状态：收起时 ‹（展开），展开时 ›（收起）。
+    m_dockReopen->show();
+    m_dockReopen->setIcon(QIcon(icons::chevron(!collapsed,
+                                               ThemeManager::instance().tokens().text2, 16)));
+    m_dockReopen->setToolTip(collapsed ? tr("展开面板") : tr("收起面板"));
 }
 
 void PlayerWindow::collapseToolDock()
@@ -1024,6 +1007,8 @@ void PlayerWindow::collapseToolDock()
     }
     if (m_mode == 0) {
         m_liveDockCollapsed = true;   // remember the user's live-mode preference
+    } else {
+        m_pbDockCollapsed = true;     // remember the user's playback preference
     }
     setDockCollapsed(true);
 }
@@ -1035,6 +1020,8 @@ void PlayerWindow::expandToolDock()
     }
     if (m_mode == 0) {
         m_liveDockCollapsed = false;  // user explicitly opened the live dock
+    } else {
+        m_pbDockCollapsed = false;    // user explicitly opened the clip dock
     }
     setDockCollapsed(false);
 }
@@ -1410,7 +1397,8 @@ void PlayerWindow::setMode(int mode)
     }
 
     // 右栏：回放必须显示片段列表（展开）；实时恢复用户偏好（默认收起）。
-    setDockCollapsed(mode == 1 ? false : m_liveDockCollapsed);
+    // 回放默认收起右侧「录像片段」栏（与云台一样可展开收起），实时预览用其记忆值。
+    setDockCollapsed(mode == 1 ? m_pbDockCollapsed : m_liveDockCollapsed);
 }
 
 void PlayerWindow::onModeAi()
@@ -1506,9 +1494,8 @@ void PlayerWindow::rebuildSegmentList(const QList<RecordingSegment> &segments)
         delete it;
     }
     if (m_pbSegHeader) {
-        m_pbSegHeader->setText(segments.isEmpty()
-                                   ? tr("录像片段（无）")
-                                   : tr("录像片段（%1）").arg(segments.size()));
+        // 标题不再显示片段数量，保持简洁。
+        m_pbSegHeader->setText(tr("录像片段"));
     }
     if (segments.isEmpty()) {
         showPbEmptyState(tr("该日期暂无录像"), tr("请更换日期或选择其他通道后重新检索"));
