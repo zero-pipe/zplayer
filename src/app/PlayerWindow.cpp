@@ -1730,10 +1730,17 @@ void PlayerWindow::onPbTick()
     }
     const qint64 pos = m_pbSegStart + qint64(posSec * 1000.0);
 
-    // 单段播完（mpv keep-open 结束时转为 Paused/Stopped）：自动续播紧邻的下一段。
-    // 手动暂停不会走到这里 —— 用户暂停时 m_pbPlaying 已置 false，本函数直接返回。
+    // 当前片段（用于段尾判定）。
+    const RecordingSegment *curSeg = nullptr;
+    for (const RecordingSegment &s : m_pbSegs) {
+        if (s.recordId == m_pbRecordId) { curSeg = &s; break; }
+    }
+    // 单段播完的判定有两种形态：mpv keep-open 可能转 Paused/Stopped，也可能
+    // 只是位置停在段尾、state 仍是 Playing（画面不前进）。两者都算播完，好续播。
+    // 手动暂停不会走到这里 —— 用户暂停时 m_pbPlaying 已置 false，本函数提前返回。
     const MediaState st = player->state();
-    if ((st == MediaState::Paused || st == MediaState::Stopped) && m_pbPlaying) {
+    const bool reachedEnd = curSeg && pos >= curSeg->endMs - 500;
+    if ((st == MediaState::Paused || st == MediaState::Stopped || reachedEnd) && m_pbPlaying) {
         // 只有「确实播放过一段时间」才认为是播完；起播即失败时不要级联跳段。
         if (m_pbLastRealPos > 0.5 && advancePlaybackToNext()) {
             return;   // seekPlayback 已停旧起新，onPlaybackStarted 会重启计时器
