@@ -1538,6 +1538,12 @@ void PlayerWindow::onRecordingsReady(const ChannelRef &ch,
     m_pbSegs = segments;
     if (m_pbTimeline) m_pbTimeline->setSegments(segments);
     rebuildSegmentList(segments);
+
+    // 有录像就直接跳到第一段的起点并起播：省掉用户“先检索、再自己拖进度条”
+    // 的一步（首次使用常不知道要点时间轴）。仅在一次新的检索返回时触发。
+    if (!segments.isEmpty()) {
+        seekPlayback(segments.first().startMs, true);
+    }
 }
 
 void PlayerWindow::showPbEmptyState(const QString &title, const QString &hint)

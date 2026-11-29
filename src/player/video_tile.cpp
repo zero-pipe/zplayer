@@ -46,15 +46,15 @@ namespace zp {
 namespace {
 // 底部固定条图标：随主题取色（浅色主题深图标、深色主题浅图标），
 // 选中/激活态用品牌色，关闭等危险动作用 danger。
-QIcon themedBarGlyph(icons::Glyph g, bool danger = false)
+QIcon themedBarGlyph(icons::Glyph g, bool danger = false, int size = 18)
 {
     const ThemeTokens &t = ThemeManager::instance().tokens();
     const QColor rest = t.text2;
     const QColor active = danger ? t.danger : t.accent;
     QIcon ic;
-    ic.addPixmap(icons::glyph(g, rest, 18), QIcon::Normal, QIcon::Off);
-    ic.addPixmap(icons::glyph(g, active, 18), QIcon::Normal, QIcon::On);
-    ic.addPixmap(icons::glyph(g, active, 18), QIcon::Active, QIcon::Off);
+    ic.addPixmap(icons::glyph(g, rest, size), QIcon::Normal, QIcon::Off);
+    ic.addPixmap(icons::glyph(g, active, size), QIcon::Normal, QIcon::On);
+    ic.addPixmap(icons::glyph(g, active, size), QIcon::Active, QIcon::Off);
     return ic;
 }
 } // namespace
@@ -736,6 +736,21 @@ void VideoTile::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
     updateSelectionRing();
+    updateNarrowLayout();
+}
+
+void VideoTile::updateNarrowLayout()
+{
+    if (!m_moreBtn || !m_sharpenBtn || !m_denoiseBtn || !m_ratioBtn) {
+        return;
+    }
+    // 单格过窄（多宫格分屏）时，把低频的画质增强/去噪点/画面比例收进「更多」，
+    // 只保留 音频 / 电子放大 / 抓图 / 单屏 / 关闭 五个核心按钮。
+    const bool narrow = width() < 260;
+    m_sharpenBtn->setVisible(!narrow);
+    m_denoiseBtn->setVisible(!narrow);
+    m_ratioBtn->setVisible(!narrow);
+    m_moreBtn->setVisible(narrow);
 }
 
 void VideoTile::mousePressEvent(QMouseEvent *e)
@@ -809,19 +824,23 @@ void VideoTile::buildControlBar()
         b->setIcon(themedBarGlyph(g, false));
         b->setIconSize(QSize(18, 18));
     };
-    // 底部固定条按钮：记下 glyph + danger，图标随主题重绘（见 refreshFooterIcons）。
+    // 底部固定条按钮：记下 glyph + danger，统一 26x26、图标 16，图标随主题重绘。
     auto dressFooter = [](QToolButton *b, icons::Glyph g, bool danger = false) {
         b->setProperty("zGlyph", int(g));
         b->setProperty("zDanger", danger);
-        b->setIcon(themedBarGlyph(g, danger));
-        b->setIconSize(QSize(18, 18));
+        b->setIcon(themedBarGlyph(g, danger, 16));
+        b->setIconSize(QSize(16, 16));
+        b->setFixedSize(26, 26);
     };
     auto addSep = [this, row]() {
+        // 组间仅一条细竖线，左右各留约 6px（间距 4 + 额外 2×2）。
+        row->addSpacing(2);
         auto *line = new QFrame(m_footer);
         line->setObjectName(QStringLiteral("BarSep"));
         line->setFrameShape(QFrame::VLine);
-        line->setFixedHeight(18);
+        line->setFixedHeight(16);
         row->addWidget(line);
+        row->addSpacing(2);
     };
 
     // ---- audio: per-stream mute (the choice is remembered for new tiles) ----
@@ -1012,7 +1031,7 @@ void VideoTile::buildControlBar()
     // ---- right group 2: picture ----
     m_zoomBtn = makeBtn(tr("放大"));
     dressFooter(m_zoomBtn, icons::Magnify);
-    m_zoomBtn->setToolTip(tr("放大"));
+    m_zoomBtn->setToolTip(tr("电子放大"));
     m_zoomBtn->setEnabled(m_player && m_player->supportsVideoCrop());
     connect(m_zoomBtn, &QToolButton::clicked, this, [this]() {
         setZoomLevel((m_zoomLevel + 1) % 3);
@@ -1021,7 +1040,7 @@ void VideoTile::buildControlBar()
     m_sharpenBtn = makeBtn(tr("增画质"));
     dressFooter(m_sharpenBtn, icons::Sparkle);
     m_sharpenBtn->setCheckable(true);
-    m_sharpenBtn->setToolTip(tr("增画质"));
+    m_sharpenBtn->setToolTip(tr("画质增强"));
     connect(m_sharpenBtn, &QToolButton::toggled, this, [this](bool on) {
         if (!m_player) {
             return;
@@ -1034,7 +1053,7 @@ void VideoTile::buildControlBar()
     m_denoiseBtn = makeBtn(tr("去噪点"));
     dressFooter(m_denoiseBtn, icons::Wave);
     m_denoiseBtn->setCheckable(true);
-    m_denoiseBtn->setToolTip(tr("去噪点"));
+    m_denoiseBtn->setToolTip(tr("视频去噪"));
     m_denoiseBtn->setEnabled(m_player && m_player->supportsDenoise());
     connect(m_denoiseBtn, &QToolButton::toggled, this, [this](bool on) {
         if (!m_player) {
@@ -1129,7 +1148,80 @@ void VideoTile::buildControlBar()
         }
     }
 
-    // 底部播放器层：名称 / 放大 / 锐化 / 降噪 / 抓图 / 单画面 / 关闭
+    // ---- 单屏 / 关闭 按钮 ----
+    auto *maxBtn = new QToolButton(m_footer);
+    maxBtn->setObjectName(QStringLiteral("BarBtn"));
+    dressFooter(maxBtn, icons::Expand);
+    maxBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    maxBtn->setToolTip(tr("单画面 / 恢复分屏"));
+    maxBtn->setCursor(Qt::PointingHandCursor);
+    connect(maxBtn, &QToolButton::clicked, this, [this]() {
+        emit maximizeRequested(m_channel);
+    });
+
+    auto *closeBtn = new QToolButton(m_footer);
+    closeBtn->setObjectName(QStringLiteral("BarBtn"));
+    closeBtn->setProperty("role", QStringLiteral("close"));
+    dressFooter(closeBtn, icons::Close, true);
+    closeBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    closeBtn->setToolTip(tr("关闭通道"));
+    closeBtn->setCursor(Qt::PointingHandCursor);
+    connect(closeBtn, &QToolButton::clicked, this, [this]() {
+        emit closeRequested(m_channel);
+    });
+
+    // ---- 窄窗格「更多」菜单：收纳画质增强 / 去噪点 / 画面比例 ----
+    m_moreBtn = makeBtn(tr("更多"));
+    dressFooter(m_moreBtn, icons::ChevronDown);
+    m_moreBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_moreBtn->setToolTip(tr("更多"));
+    m_moreBtn->setPopupMode(QToolButton::InstantPopup);
+    m_moreBtn->setVisible(false);   // 宽窗格默认隐藏，见 updateNarrowLayout()
+    m_moreMenu = new QMenu(m_moreBtn);
+    m_moreBtn->setMenu(m_moreMenu);
+
+    m_moreSharpenAct = m_moreMenu->addAction(tr("画质增强"));
+    m_moreSharpenAct->setCheckable(true);
+    connect(m_moreSharpenAct, &QAction::toggled, this, [this](bool on) {
+        if (m_sharpenBtn) {
+            m_sharpenBtn->setChecked(on);
+        }
+    });
+    m_moreDenoiseAct = m_moreMenu->addAction(tr("视频去噪"));
+    m_moreDenoiseAct->setCheckable(true);
+    connect(m_moreDenoiseAct, &QAction::toggled, this, [this](bool on) {
+        if (m_denoiseBtn) {
+            m_denoiseBtn->setChecked(on);
+        }
+    });
+    QMenu *moreRatioSub = m_moreMenu->addMenu(tr("画面比例"));
+    m_moreRatioGroup = new QActionGroup(this);
+    m_moreRatioGroup->setExclusive(true);
+    for (const RatioItem &item : ratioItems) {
+        QAction *a = moreRatioSub->addAction(QString::fromUtf8(item.label));
+        a->setCheckable(true);
+        a->setData(int(item.mode));
+        m_moreRatioGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, item]() {
+            setAspectMode(item.mode);
+        });
+    }
+    // 打开前同步勾选态（画质/去噪取按钮状态，画面比例取当前模式）。
+    connect(m_moreMenu, &QMenu::aboutToShow, this, [this]() {
+        if (m_moreSharpenAct && m_sharpenBtn) {
+            m_moreSharpenAct->setChecked(m_sharpenBtn->isChecked());
+        }
+        if (m_moreDenoiseAct && m_denoiseBtn) {
+            m_moreDenoiseAct->setChecked(m_denoiseBtn->isChecked());
+        }
+        if (m_moreRatioGroup) {
+            for (QAction *a : m_moreRatioGroup->actions()) {
+                a->setChecked(a->data().toInt() == int(m_aspectMode));
+            }
+        }
+    });
+
+    // ---- 按使用频率分组装配（组间仅一条细竖线） ----
     auto *nameLbl = new QLabel(m_name, m_footer);
     nameLbl->setObjectName(QStringLiteral("BarName"));
     nameLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -1138,39 +1230,26 @@ void VideoTile::buildControlBar()
     dot->setObjectName(QStringLiteral("BarDot"));
     dot->setFixedSize(6, 6);
     row->insertWidget(0, dot);
+
+    // 组1（高频）：音频 → 电子放大
     row->addWidget(m_muteBtn);
-    addSep();
     row->addWidget(m_zoomBtn);
+    addSep();
+    // 组2（画质与显示）：画质增强 → 去噪点 → 画面比例（窄窗格折叠为「更多」）
     row->addWidget(m_sharpenBtn);
     row->addWidget(m_denoiseBtn);
-    addSep();
-    row->addWidget(m_snapBtn);
-    addSep();
     row->addWidget(m_ratioBtn);
-
-    auto *maxBtn = new QToolButton(m_footer);
-    maxBtn->setObjectName(QStringLiteral("BarBtn"));
-    dressFooter(maxBtn, icons::Expand);
-    maxBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    maxBtn->setToolTip(tr("单画面"));
-    maxBtn->setCursor(Qt::PointingHandCursor);
-    connect(maxBtn, &QToolButton::clicked, this, [this]() {
-        emit maximizeRequested(m_channel);
-    });
-    row->addWidget(maxBtn);
-
-    auto *closeBtn = new QToolButton(m_footer);
-    closeBtn->setObjectName(QStringLiteral("BarBtn"));
-    closeBtn->setProperty("role", QStringLiteral("close"));
-    dressFooter(closeBtn, icons::Close, true);
-    closeBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    closeBtn->setToolTip(tr("关闭"));
-    closeBtn->setCursor(Qt::PointingHandCursor);
-    connect(closeBtn, &QToolButton::clicked, this, [this]() {
-        emit closeRequested(m_channel);
-    });
+    row->addWidget(m_moreBtn);
     addSep();
+    // 组3（单次动作 / 视图）：抓图 → 单屏
+    row->addWidget(m_snapBtn);
+    row->addWidget(maxBtn);
+    // 组4（终止）：右侧留白 + 分隔线，降低误触
+    addSep();
+    row->addSpacing(4);
     row->addWidget(closeBtn);
+
+    updateNarrowLayout();   // 应用初始宽窄状态
 
     if (m_hasTransport) {
         connect(m_player, &IMediaPlayer::positionChanged, this, [this](double pos) {
@@ -1302,12 +1381,13 @@ void VideoTile::updateMuteUi()
     const QColor rest = t.text2;
     const QColor active = t.accent;
     QIcon ic;
-    ic.addPixmap(icons::glyph(icons::VolumeOn, rest, 18), QIcon::Normal, QIcon::Off);
-    ic.addPixmap(icons::glyph(icons::VolumeOff, active, 18), QIcon::Normal, QIcon::On);
-    ic.addPixmap(icons::glyph(icons::VolumeOff, active, 18), QIcon::Active, QIcon::On);
+    ic.addPixmap(icons::glyph(icons::VolumeOn, rest, 16), QIcon::Normal, QIcon::Off);
+    ic.addPixmap(icons::glyph(icons::VolumeOff, active, 16), QIcon::Normal, QIcon::On);
+    ic.addPixmap(icons::glyph(icons::VolumeOff, active, 16), QIcon::Active, QIcon::On);
     m_muteBtn->setIcon(ic);
-    m_muteBtn->setIconSize(QSize(18, 18));
-    m_muteBtn->setToolTip(m_muted ? tr("取消静音") : tr("静音"));
+    m_muteBtn->setIconSize(QSize(16, 16));
+    m_muteBtn->setFixedSize(26, 26);
+    m_muteBtn->setToolTip(m_muted ? tr("开启声音") : tr("静音"));
 }
 
 void VideoTile::refreshFooterIcons()
@@ -1325,7 +1405,8 @@ void VideoTile::refreshFooterIcons()
             const QVariant g = b->property("zGlyph");
             if (g.isValid()) {
                 b->setIcon(themedBarGlyph(icons::Glyph(g.toInt()),
-                                          b->property("zDanger").toBool()));
+                                          b->property("zDanger").toBool(),
+                                          b->iconSize().width()));
             }
         }
     }

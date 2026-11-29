@@ -21,6 +21,7 @@ class QPushButton;
 class QSlider;
 class QMenu;
 class QAction;
+class QActionGroup;
 class QFrame;
 class QResizeEvent;
 class TimelineSlider;
@@ -200,6 +201,8 @@ private:
     // Floating glass control bar over the video (built on the video widget).
     void buildControlBar();
     void positionControlBar();
+    // 窄窗格自适应：把画质增强/去噪点/画面比例收进「更多」菜单。
+    void updateNarrowLayout();
     void updateEvidenceBadge();
 
     // AI helpers.
@@ -259,6 +262,12 @@ private:
     QToolButton *m_speedBtn = nullptr;
     QMenu *m_speedMenu = nullptr;
     QToolButton *m_snapBtn = nullptr;
+    // 窄窗格（<260px）时收纳低频布局/画质的「更多」按钮及其菜单。
+    QToolButton *m_moreBtn = nullptr;
+    QMenu *m_moreMenu = nullptr;
+    QAction *m_moreSharpenAct = nullptr;
+    QAction *m_moreDenoiseAct = nullptr;
+    QActionGroup *m_moreRatioGroup = nullptr;
     QToolButton *m_aiBtn = nullptr;
     QMenu *m_aiMenu = nullptr;
     AiCheckPanel *m_aiPanel = nullptr;
