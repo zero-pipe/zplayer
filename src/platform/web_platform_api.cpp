@@ -1,9 +1,11 @@
 #include "platform/web_platform_api.h"
 #include "platform/platform_http_client.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QTimer>
 #include <QVariant>
 #include <QUrlQuery>
 
@@ -184,14 +186,61 @@ void WebPlatformApi::startPlay(const ChannelRef &ch)
                 return;
             }
             const QJsonObject o = data.toObject();
+            const QString sid = o.value(QStringLiteral("sessionId")).toString();
+            if (!sid.isEmpty()) {
+                m_sessionIds.insert(ch.resourceId, sid);
+            }
             QString transport;
             const QString url = pickPlayUrl(o, &transport);
-            if (url.isEmpty()) {
-                emit streamFailed(ch, tr("平台未返回可用流地址"));
+            if (!url.isEmpty()) {
+                emit playStarted(ch, QUrl(url), transport);
                 return;
             }
-            emit playStarted(ch, QUrl(url), transport);
+            // 尚无可用地址（STARTING）：短暂轮询 /live/state，就绪后再取地址。
+            pollLiveStateUntilReady(ch, QDateTime::currentMSecsSinceEpoch() + 8000);
         });
+}
+
+void WebPlatformApi::pollLiveStateUntilReady(const ChannelRef &ch, qint64 deadlineMs)
+{
+    const QString path = QStringLiteral("/api/v1/resources/%1/live/state")
+            .arg(ch.resourceId);
+    m_http->getJson(path, [this, ch, deadlineMs](bool ok, const QJsonValue &data,
+                                                const QString &msg, int) {
+        const QJsonObject o = data.toObject();
+        const bool ready = ok && o.value(QStringLiteral("ready")).toBool();
+        if (ready) {
+            // 已出流：重新调 start 复用现成流拿地址（后端会命中复用，不二次 INVITE）。
+            const QString startPath = QStringLiteral("/api/v1/resources/%1/live/start")
+                    .arg(ch.resourceId);
+            m_http->postJson(startPath, QJsonObject{{QStringLiteral("profileId"), QString()}},
+                [this, ch](bool ok2, const QJsonValue &d2, const QString &m2, int) {
+                    if (!ok2) {
+                        emit streamFailed(ch, m2.isEmpty() ? tr("取流失败") : m2);
+                        return;
+                    }
+                    const QJsonObject so = d2.toObject();
+                    const QString sid = so.value(QStringLiteral("sessionId")).toString();
+                    if (!sid.isEmpty()) {
+                        m_sessionIds.insert(ch.resourceId, sid);
+                    }
+                    QString transport;
+                    const QString url = pickPlayUrl(so, &transport);
+                    if (url.isEmpty()) {
+                        emit streamFailed(ch, tr("平台未返回可用流地址"));
+                        return;
+                    }
+                    emit playStarted(ch, QUrl(url), transport);
+                });
+            return;
+        }
+        if (QDateTime::currentMSecsSinceEpoch() >= deadlineMs) {
+            emit streamFailed(ch, msg.isEmpty() ? tr("取流超时") : msg);
+            return;
+        }
+        QTimer::singleShot(800, this,
+                           [this, ch, deadlineMs] { pollLiveStateUntilReady(ch, deadlineMs); });
+    });
 }
 
 void WebPlatformApi::stopPlay(const ChannelRef &ch)
@@ -199,10 +248,15 @@ void WebPlatformApi::stopPlay(const ChannelRef &ch)
     if (!ch.isValid() || m_http->token().isEmpty()) {
         return;
     }
-    // POST /api/v1/resources/{id}/live/stop  (empty JSON body)
+    // POST /api/v1/resources/{id}/live/stop  body {"sessionId": "..."}（可选，带回幂等）
+    QJsonObject body;
+    const QString sid = m_sessionIds.take(ch.resourceId);
+    if (!sid.isEmpty()) {
+        body.insert(QStringLiteral("sessionId"), sid);
+    }
     const QString path = QStringLiteral("/api/v1/resources/%1/live/stop")
             .arg(ch.resourceId);
-    m_http->postJson(path, QJsonObject(), [ch](bool, const QJsonValue &, const QString &, int) {
+    m_http->postJson(path, body, [ch](bool, const QJsonValue &, const QString &, int) {
         Q_UNUSED(ch)
     });
 }

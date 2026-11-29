@@ -3,6 +3,9 @@
 
 #include "platform/platform_api.h"
 
+#include <QHash>
+#include <QString>
+
 namespace zp {
 
 class PlatformHttpClient;
@@ -41,9 +44,14 @@ private:
     static QList<DeviceNode> parseNodes(const QJsonValue &data);
     static QString ptzCommandName(PtzCommand::Type type);
 
+    // 轮询 GET /live/state 直到就绪或超时；就绪后再按已有地址回调播放。
+    void pollLiveStateUntilReady(const ChannelRef &ch, qint64 deadlineMs);
+
     PlatformHttpClient *m_http = nullptr;
     QString m_serverId;
     QString m_username;
+    // resourceId -> 上次 live/start 的 sessionId（stop 时带回）。
+    QHash<QString, QString> m_sessionIds;
 };
 
 } // namespace zp
