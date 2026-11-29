@@ -77,6 +77,13 @@ QPixmap chevron(bool right, const QColor &color, int size = 16);
 // The large hexagon hero logo for the login brand panel.
 QPixmap brandHero(int size);
 
+// Colorful top-bar action icons (fixed brand palette, not theme-tinted).
+// Drawn from a 24-unit grid so they stay crisp at 18-24 px.
+QPixmap aiTrainIcon(int size = 20);   // brain + magnifier + check: AI 训练
+QPixmap settingsIcon(int size = 20);  // gear + wrench: 设置
+QPixmap sunIcon(int size = 20);       // 白天
+QPixmap moonIcon(int size = 20);      // 夜晚
+
 } // namespace icons
 } // namespace zp
 

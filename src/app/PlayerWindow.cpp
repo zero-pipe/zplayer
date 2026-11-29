@@ -343,13 +343,13 @@ void PlayerWindow::buildUi()
     // Theme quick-toggle (sun/moon) — icon button, toggles directly.
     auto *themeBtn = new QToolButton(topBar);
     themeBtn->setObjectName(QStringLiteral("IconBtn"));
-    themeBtn->setIconSize(QSize(18, 18));
+    themeBtn->setIconSize(QSize(22, 22));
     themeBtn->setCursor(Qt::PointingHandCursor);
     themeBtn->setToolTip(tr("切换主题（深/浅）"));
     auto refreshThemeIcon = [themeBtn]() {
         const bool dark = ThemeManager::instance().presetName() == QLatin1String("dark");
-        themeBtn->setIcon(QIcon(icons::glyph(dark ? icons::Sun : icons::Moon,
-                                             ThemeManager::instance().tokens().text2, 18)));
+        // Show a sun while in dark mode (click → light), a moon while in light.
+        themeBtn->setIcon(QIcon(dark ? icons::sunIcon(22) : icons::moonIcon(22)));
     };
     refreshThemeIcon();
     connect(themeBtn, &QToolButton::clicked, this, [this]() {
@@ -364,36 +364,25 @@ void PlayerWindow::buildUi()
     tb->addWidget(themeBtn);
     tb->addSpacing(4);
 
-    // ---- AI 标注与训练：图标按钮，紧挨设置按钮（左侧） ----
+    // ---- AI 训练：图标按钮，紧挨设置按钮（左侧） ----
     auto *aiBtn = new QToolButton(topBar);
     aiBtn->setObjectName(QStringLiteral("IconBtn"));
-    aiBtn->setIconSize(QSize(18, 18));
+    aiBtn->setIconSize(QSize(22, 22));
     aiBtn->setCursor(Qt::PointingHandCursor);
-    aiBtn->setToolTip(tr("AI 标注与训练"));
-    auto refreshAiIcon = [aiBtn]() {
-        aiBtn->setIcon(QIcon(icons::glyph(icons::AiTrain,
-                                          ThemeManager::instance().tokens().text2, 18)));
-    };
-    refreshAiIcon();
+    aiBtn->setToolTip(tr("AI训练"));
+    aiBtn->setIcon(QIcon(icons::aiTrainIcon(22)));
     connect(aiBtn, &QToolButton::clicked, this, &PlayerWindow::onModeAi);
-    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, aiBtn, refreshAiIcon);
     tb->addWidget(aiBtn);
     tb->addSpacing(4);
 
-    // Settings — slider glyph (not a gear), opens the settings window directly.
+    // Settings — gear + wrench icon, opens the settings window directly.
     auto *settingsBtn = new QToolButton(topBar);
     settingsBtn->setObjectName(QStringLiteral("IconBtn"));
-    settingsBtn->setIconSize(QSize(18, 18));
+    settingsBtn->setIconSize(QSize(22, 22));
     settingsBtn->setCursor(Qt::PointingHandCursor);
     settingsBtn->setToolTip(tr("设置"));
-    auto refreshSettingsIcon = [settingsBtn]() {
-        settingsBtn->setIcon(QIcon(icons::glyph(icons::Tune,
-                                                ThemeManager::instance().tokens().text2, 18)));
-    };
-    refreshSettingsIcon();
+    settingsBtn->setIcon(QIcon(icons::settingsIcon(22)));
     connect(settingsBtn, &QToolButton::clicked, this, &PlayerWindow::openSettings);
-    connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
-            settingsBtn, refreshSettingsIcon);
     tb->addWidget(settingsBtn);
 
     tb->addSpacing(4);

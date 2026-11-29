@@ -4,6 +4,9 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QVector>
+#include <QPolygonF>
+#include <QLinearGradient>
+#include <QRadialGradient>
 #include <QtMath>
 
 namespace zp {
@@ -576,6 +579,187 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
             p.drawEllipse(c, 1.15, 1.15);
         }
     }
+    return pm;
+}
+
+namespace {
+// Point on a circle of radius r at angle a (radians), around centre c.
+QPointF polarPt(qreal r, qreal a, const QPointF &c)
+{
+    return QPointF(c.x() + std::cos(a) * r, c.y() + std::sin(a) * r);
+}
+} // namespace
+
+// Colourful top-bar action icons. Fixed brand palette (independent of theme),
+// drawn from a 24-unit grid so they stay crisp across sizes.
+QPixmap aiTrainIcon(int size)
+{
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(size / 24.0, size / 24.0);
+    p.setPen(Qt::NoPen);
+
+    // ---- Brain: a cloud of overlapping lobes, pink gradient ----
+    auto lobe = [](qreal cx, qreal cy, qreal rx, qreal ry) {
+        QPainterPath e; e.addEllipse(QPointF(cx, cy), rx, ry); return e;
+    };
+    QPainterPath brain = lobe(8.6, 12.6, 5.5, 5.8);
+    brain = brain.united(lobe(6.0, 8.7, 3.0, 2.9));
+    brain = brain.united(lobe(10.3, 7.9, 3.1, 3.0));
+    brain = brain.united(lobe(5.5, 12.7, 2.6, 3.3));
+    brain = brain.united(lobe(7.0, 16.3, 3.0, 2.6));
+    QLinearGradient bg(QPointF(3, 5), QPointF(13, 19));
+    bg.setColorAt(0, QColor(0xFBD0DF));
+    bg.setColorAt(1, QColor(0xF3A6C2));
+    p.setBrush(bg);
+    p.drawPath(brain);
+
+    // Sulci (fold lines).
+    QPen line(QColor(0xDD5F8E), 1.05);
+    line.setCapStyle(Qt::RoundCap);
+    p.setPen(line);
+    p.setBrush(Qt::NoBrush);
+    p.drawLine(QPointF(6.3, 10.6), QPointF(9.7, 11.2));
+    p.drawLine(QPointF(6.1, 14.1), QPointF(9.3, 13.4));
+    p.drawLine(QPointF(8.1, 8.5), QPointF(8.5, 10.9));
+
+    // ---- Magnifier: blue ring + handle, over lower-right ----
+    const QPointF lens(15.0, 14.5);
+    const qreal lr = 4.1;
+    QPen ring(QColor(0x2F6FE0), 2.0);
+    ring.setCapStyle(Qt::RoundCap);
+    p.setPen(ring);
+    p.setBrush(QColor(255, 255, 255, 70));
+    p.drawEllipse(lens, lr, lr);
+    QPen handle(QColor(0x2F6FE0), 2.4);
+    handle.setCapStyle(Qt::RoundCap);
+    p.setPen(handle);
+    p.drawLine(QPointF(lens.x() + lr * 0.70, lens.y() + lr * 0.70),
+               QPointF(21.0, 20.4));
+
+    // ---- Check inside the lens ----
+    QPen check(QColor(0x2F6FE0), 1.6);
+    check.setCapStyle(Qt::RoundCap);
+    check.setJoinStyle(Qt::RoundJoin);
+    p.setPen(check);
+    p.setBrush(Qt::NoBrush);
+    p.drawLine(QPointF(13.5, 14.5), QPointF(14.8, 15.9));
+    p.drawLine(QPointF(14.8, 15.9), QPointF(16.9, 12.5));
+    return pm;
+}
+
+QPixmap settingsIcon(int size)
+{
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(size / 24.0, size / 24.0);
+
+    const QPointF c(10.6, 12.8);
+    QLinearGradient g(QPointF(4, 4), QPointF(18, 20));
+    g.setColorAt(0, QColor(0xB4BDCB));
+    g.setColorAt(1, QColor(0x8590A5));
+
+    // Gear teeth + body.
+    p.setPen(Qt::NoPen);
+    p.setBrush(g);
+    for (int i = 0; i < 8; ++i) {
+        p.save();
+        p.translate(c);
+        p.rotate(i * 45.0);
+        p.drawRoundedRect(QRectF(-1.55, -9.5, 3.1, 4.4), 1.0, 1.0);
+        p.restore();
+    }
+    p.drawEllipse(c, 6.4, 6.4);
+    // Punch the centre hole through to transparency.
+    p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+    p.setBrush(QColor(0, 0, 0, 255));
+    p.drawEllipse(c, 2.6, 2.6);
+    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+
+    // Wrench: diagonal shaft + open-end head.
+    QPen wp(QColor(0x5E6C86), 2.3);
+    wp.setCapStyle(Qt::RoundCap);
+    wp.setJoinStyle(Qt::RoundJoin);
+    p.setPen(wp);
+    p.setBrush(Qt::NoBrush);
+    p.drawLine(QPointF(13.6, 9.8), QPointF(20.6, 20.2));
+    const QPointF hc(12.1, 7.8);
+    const qreal hr = 2.5;
+    p.drawArc(QRectF(hc.x() - hr, hc.y() - hr, 2 * hr, 2 * hr), 20 * 16, 320 * 16);
+    return pm;
+}
+
+QPixmap sunIcon(int size)
+{
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(size / 24.0, size / 24.0);
+    const QPointF c(12, 12);
+
+    // Triangular rays.
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0xF6A21C));
+    for (int i = 0; i < 8; ++i) {
+        const qreal a = i * M_PI / 4.0;
+        const qreal base = 6.4, tip = 10.8, aw = 0.17;
+        QPolygonF tri;
+        tri << polarPt(base, a - aw, c) << polarPt(base, a + aw, c)
+            << polarPt(tip, a, c);
+        p.drawPolygon(tri);
+    }
+    // Glowing core.
+    QRadialGradient core(QPointF(c.x() - 1.4, c.y() - 1.7), 6.4);
+    core.setColorAt(0, QColor(0xFFD24A));
+    core.setColorAt(1, QColor(0xF59A16));
+    p.setBrush(core);
+    p.drawEllipse(c, 5.3, 5.3);
+    return pm;
+}
+
+QPixmap moonIcon(int size)
+{
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.scale(size / 24.0, size / 24.0);
+    p.setPen(Qt::NoPen);
+
+    QPainterPath disc;
+    disc.addEllipse(QPointF(11.5, 12.6), 8.3, 8.3);
+    QPainterPath cut;
+    cut.addEllipse(QPointF(16.7, 9.1), 7.9, 7.9);
+    QPainterPath crescent = disc.subtracted(cut);
+    QLinearGradient lg(QPointF(4, 4), QPointF(18, 20));
+    lg.setColorAt(0, QColor(0x9CC0FF));
+    lg.setColorAt(1, QColor(0x4C6FE6));
+    p.setBrush(lg);
+    p.drawPath(crescent);
+
+    // Four-point sparkles.
+    p.setBrush(QColor(0xAECFFF));
+    auto star = [&](qreal cx, qreal cy, qreal r) {
+        QPainterPath sp;
+        sp.moveTo(cx, cy - r);
+        sp.lineTo(cx + r * 0.3, cy - r * 0.3);
+        sp.lineTo(cx + r, cy);
+        sp.lineTo(cx + r * 0.3, cy + r * 0.3);
+        sp.lineTo(cx, cy + r);
+        sp.lineTo(cx - r * 0.3, cy + r * 0.3);
+        sp.lineTo(cx - r, cy);
+        sp.lineTo(cx - r * 0.3, cy - r * 0.3);
+        sp.closeSubpath();
+        p.drawPath(sp);
+    };
+    star(18.6, 6.2, 2.1);
+    star(20.4, 11.2, 1.3);
+    star(17.4, 10.6, 0.85);
     return pm;
 }
 
