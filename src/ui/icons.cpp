@@ -533,6 +533,31 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
         path.moveTo(3, 12);    path.lineTo(12, 17); path.lineTo(21, 12);
         path.moveTo(3, 16);    path.lineTo(12, 21); path.lineTo(21, 16);
         break;
+    case AiTrain:
+        // Photo frame + an eye (image recognition) + a sparkle (AI): the
+        // "AI 标注与训练" entry, distinct from the shield-shaped AiScan check.
+        path.addRoundedRect(QRectF(3, 5, 18, 14), 2, 2);
+        // Eye: upper/lower arcs meeting at the left/right of the frame.
+        path.moveTo(7, 12);
+        path.cubicTo(8.6, 9.4, 15.4, 9.4, 17, 12);
+        path.cubicTo(15.4, 14.6, 8.6, 14.6, 7, 12);
+        path.closeSubpath();
+        path.addEllipse(QPointF(12, 12), 1.5, 1.5);
+        // Sparkle just above the top-right corner (AI accent).
+        path.moveTo(19.5, 2.2);  path.lineTo(20.2, 3.9);  path.lineTo(21.9, 4.6);
+        path.lineTo(20.2, 5.3);  path.lineTo(19.5, 7.0);
+        path.lineTo(18.8, 5.3);  path.lineTo(17.1, 4.6);
+        path.lineTo(18.8, 3.9);  path.closeSubpath();
+        break;
+    case Tune:
+        // Three sliders with offset knobs: a settings glyph that is not a gear.
+        path.moveTo(4, 6);   path.lineTo(20, 6);
+        path.moveTo(4, 12);  path.lineTo(20, 12);
+        path.moveTo(4, 18);  path.lineTo(20, 18);
+        path.addEllipse(QPointF(15, 6), 2, 2);
+        path.addEllipse(QPointF(9, 12), 2, 2);
+        path.addEllipse(QPointF(13, 18), 2, 2);
+        break;
     }
     strokePath(p, path, color, w);
     if (!dashedPath.isEmpty()) {

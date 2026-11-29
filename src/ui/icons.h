@@ -58,7 +58,9 @@ enum Glyph {
     Upload,      // arrow up into tray: 发布
     ArrowLeft,   // back
     Copy,        // overlapping sheets: 复制
-    Layers       // stacked layers: 样本
+    Layers,      // stacked layers: 样本
+    AiTrain,     // framed eye + sparkle: AI 图像识别训练
+    Tune         // three sliders: 设置（非齿轮）
 };
 QPixmap glyph(Glyph g, const QColor &color, int size = 18);
 

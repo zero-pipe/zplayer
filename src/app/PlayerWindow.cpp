@@ -160,23 +160,17 @@ PlayerWindow::PlayerWindow(IPlatformApi *api, const Session &session, QWidget *p
 
     buildUi();
 
-    updateSampleBadge();
     // Dev: ZP_MODE=1 opens on the playback page (headless layout screenshots).
     if (qEnvironmentVariableIntValue("ZP_MODE") == 1) {
         QTimer::singleShot(0, this, [this]() { setMode(1); });
     }
-    // Dev: ZP_SAMPLETAB=1 opens on the sample tab (headless screenshots).
-    if (qEnvironmentVariableIsSet("ZP_SAMPLETAB")) {
-        selectSampleTab();
+    // Dev: ZP_DOCK_EXPANDED=1 starts with the right (PTZ) dock expanded.
+    if (qEnvironmentVariableIsSet("ZP_DOCK_EXPANDED")) {
+        QTimer::singleShot(0, this, &PlayerWindow::expandToolDock);
     }
-    // Dev: ZP_DOCK_COLLAPSED=1 starts with the tool dock collapsed.
-    if (qEnvironmentVariableIsSet("ZP_DOCK_COLLAPSED")) {
-        QTimer::singleShot(300, this, &PlayerWindow::collapseToolDock);
-    }
-    auto *sampleTimer = new QTimer(this);
-    sampleTimer->setInterval(4000);
-    connect(sampleTimer, &QTimer::timeout, this, &PlayerWindow::updateSampleBadge);
-    sampleTimer->start();
+    // Default window: adjust once so the live video grid is a true 16:9 area
+    // (no letterbox bars under the default "自适应·Fit" aspect).
+    QTimer::singleShot(0, this, &PlayerWindow::fitVideoAspect);
 
     // Dev: ZP_TRAINTOOL=1 opens the training tool shortly after start so it
     // can be exercised headlessly. ZP_TRAINPAGE=<0..5> selects a stage.
@@ -346,27 +340,6 @@ void PlayerWindow::buildUi()
 
     tb->addStretch(1);
 
-    // ---- AI 标注与训练：只保留一个入口按钮，模式切换已下沉到左栏 ----
-    {
-        auto *aiTab = new QToolButton(topBar);
-        aiTab->setObjectName(QStringLiteral("AiEntry"));
-        aiTab->setText(tr("AI 标注与训练"));
-        aiTab->setIcon(QIcon(icons::glyph(icons::Annotate,
-                                          ThemeManager::instance().tokens().text2, 16)));
-        aiTab->setIconSize(QSize(16, 16));
-        aiTab->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        aiTab->setCursor(Qt::PointingHandCursor);
-        aiTab->setToolTip(tr("打开 AI 标注与训练工作台"));
-        connect(aiTab, &QToolButton::clicked, this, &PlayerWindow::onModeAi);
-        connect(&ThemeManager::instance(), &ThemeManager::themeChanged, aiTab, [aiTab]() {
-            aiTab->setIcon(QIcon(icons::glyph(icons::Annotate,
-                                              ThemeManager::instance().tokens().text2, 16)));
-        });
-        tb->addWidget(aiTab);
-    }
-
-    tb->addStretch(1);
-
     // Theme quick-toggle (sun/moon) — icon button, toggles directly.
     auto *themeBtn = new QToolButton(topBar);
     themeBtn->setObjectName(QStringLiteral("IconBtn"));
@@ -391,15 +364,36 @@ void PlayerWindow::buildUi()
     tb->addWidget(themeBtn);
     tb->addSpacing(4);
 
-    // Settings gear — opens the settings window directly (no popup menu).
+    // ---- AI 标注与训练：图标按钮，紧挨设置按钮（左侧） ----
+    auto *aiBtn = new QToolButton(topBar);
+    aiBtn->setObjectName(QStringLiteral("IconBtn"));
+    aiBtn->setIconSize(QSize(18, 18));
+    aiBtn->setCursor(Qt::PointingHandCursor);
+    aiBtn->setToolTip(tr("AI 标注与训练"));
+    auto refreshAiIcon = [aiBtn]() {
+        aiBtn->setIcon(QIcon(icons::glyph(icons::AiTrain,
+                                          ThemeManager::instance().tokens().text2, 18)));
+    };
+    refreshAiIcon();
+    connect(aiBtn, &QToolButton::clicked, this, &PlayerWindow::onModeAi);
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, aiBtn, refreshAiIcon);
+    tb->addWidget(aiBtn);
+    tb->addSpacing(4);
+
+    // Settings — slider glyph (not a gear), opens the settings window directly.
     auto *settingsBtn = new QToolButton(topBar);
     settingsBtn->setObjectName(QStringLiteral("IconBtn"));
-    settingsBtn->setIcon(QIcon(icons::glyph(icons::Gear,
-                                            ThemeManager::instance().tokens().text2, 18)));
     settingsBtn->setIconSize(QSize(18, 18));
     settingsBtn->setCursor(Qt::PointingHandCursor);
     settingsBtn->setToolTip(tr("设置"));
+    auto refreshSettingsIcon = [settingsBtn]() {
+        settingsBtn->setIcon(QIcon(icons::glyph(icons::Tune,
+                                                ThemeManager::instance().tokens().text2, 18)));
+    };
+    refreshSettingsIcon();
     connect(settingsBtn, &QToolButton::clicked, this, &PlayerWindow::openSettings);
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
+            settingsBtn, refreshSettingsIcon);
     tb->addWidget(settingsBtn);
 
     tb->addSpacing(4);
@@ -750,68 +744,36 @@ void PlayerWindow::buildUi()
     m_ptz->setMinimumWidth(220);
     m_ptz->setMaximumWidth(360);
 
-    // Right tool dock: the PTZ controls and the local failed-sample list share
-    // one panel (tabs), instead of opening extra windows.
-    m_toolDock = new QTabWidget(body);
-    m_toolDock->setObjectName(QStringLiteral("ToolDock"));
-    m_toolDock->setDocumentMode(true);
-    m_toolDock->setMinimumWidth(280);
-    m_toolDock->setMaximumWidth(380);
-    m_toolDock->setMinimumHeight(42);
-    m_toolDock->addTab(m_ptz, tr("云台"));
-
-    auto *samplePage = new QWidget(m_toolDock);
-    m_samplePage = samplePage;
-    // 样本为空时它还不是一个真正的 Tab，必须隐藏；否则作为 QTabWidget 的
-    // 裸子控件会被默认显示、叠在「云台」页上（启动乱状）。
-    samplePage->hide();
-    auto *sampleLay = new QVBoxLayout(samplePage);
-    sampleLay->setContentsMargins(10, 10, 10, 10);
-    sampleLay->setSpacing(8);
-
-    // Header: title + live count + collapse affordance.
-    auto *sampleHead = new QHBoxLayout();
-    sampleHead->setSpacing(6);
-    auto *sampleTitle = new QLabel(tr("样本"), samplePage);
-    sampleTitle->setObjectName(QStringLiteral("CardTitle"));
-    m_sampleCount = new QLabel(QString(), samplePage);
-    m_sampleCount->setObjectName(QStringLiteral("PageSub"));
-    auto *collapseBtn = new QToolButton(samplePage);
-    collapseBtn->setObjectName(QStringLiteral("IconBtn"));
-    collapseBtn->setIcon(QIcon(icons::chevron(true,
-                                              ThemeManager::instance().tokens().text2, 14)));
-    collapseBtn->setCursor(Qt::PointingHandCursor);
-    collapseBtn->setToolTip(tr("收起样本面板"));
-    connect(collapseBtn, &QToolButton::clicked, this, &PlayerWindow::collapseToolDock);
-    sampleHead->addWidget(sampleTitle);
-    sampleHead->addWidget(m_sampleCount);
-    sampleHead->addStretch(1);
-    sampleHead->addWidget(collapseBtn);
-    sampleLay->addLayout(sampleHead);
-
-    // Card list: one compact card per captured sample (see refreshSampleList).
-    m_sampleScroll = new QScrollArea(samplePage);
-    m_sampleScroll->setObjectName(QStringLiteral("SampleScroll"));
-    m_sampleScroll->setWidgetResizable(true);
-    m_sampleScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_sampleScroll->setFrameShape(QFrame::NoFrame);
-    auto *sampleHost = new QWidget(m_sampleScroll);
-    sampleHost->setObjectName(QStringLiteral("SampleListHost"));
-    m_sampleLay = new QVBoxLayout(sampleHost);
-    m_sampleLay->setContentsMargins(0, 0, 4, 0);
-    m_sampleLay->setSpacing(8);
-    m_sampleLay->addStretch(1);
-    m_sampleScroll->setWidget(sampleHost);
-    sampleLay->addWidget(m_sampleScroll, 1);
-
-    auto *openBtn = new QPushButton(tr("打开标注训练工具"), samplePage);
-    openBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    openBtn->setIcon(QIcon(icons::glyph(icons::Annotate, QColor(Qt::white), 14)));
-    openBtn->setIconSize(QSize(14, 14));
-    openBtn->setCursor(Qt::PointingHandCursor);
-    connect(openBtn, &QPushButton::clicked, this, &PlayerWindow::openTrainingTool);
-    sampleLay->addWidget(openBtn);
-    // The tab itself is added dynamically: only while the dataset is non-empty.
+    // ===== 右：实时模式——云台面板（样本列表已移除；顶栏含收起按钮） =====
+    auto *liveRight = new QWidget(body);
+    m_liveRight = liveRight;
+    liveRight->setObjectName(QStringLiteral("RightSidebar"));
+    liveRight->setMinimumWidth(280);
+    liveRight->setMaximumWidth(380);
+    {
+        auto *lrLay = new QVBoxLayout(liveRight);
+        lrLay->setContentsMargins(0, 0, 0, 0);
+        lrLay->setSpacing(0);
+        auto *lrHead = new QWidget(liveRight);
+        lrHead->setObjectName(QStringLiteral("PanelHeaderBar"));
+        lrHead->setFixedHeight(42);
+        auto *lrHeadLay = new QHBoxLayout(lrHead);
+        lrHeadLay->setContentsMargins(12, 0, 12, 0);
+        auto *lrTitle = new QLabel(tr("云台"), lrHead);
+        lrTitle->setObjectName(QStringLiteral("PanelHeaderTitle"));
+        lrHeadLay->addWidget(lrTitle);
+        lrHeadLay->addStretch(1);
+        auto *collapseBtn = new QToolButton(lrHead);
+        collapseBtn->setObjectName(QStringLiteral("IconBtn"));
+        collapseBtn->setIcon(QIcon(icons::chevron(true,
+                                                  ThemeManager::instance().tokens().text2, 14)));
+        collapseBtn->setCursor(Qt::PointingHandCursor);
+        collapseBtn->setToolTip(tr("收起云台面板"));
+        connect(collapseBtn, &QToolButton::clicked, this, &PlayerWindow::collapseToolDock);
+        lrHeadLay->addWidget(collapseBtn);
+        lrLay->addWidget(lrHead);
+        lrLay->addWidget(m_ptz, 1);
+    }
 
     // ===== 右：回放模式——录像片段列表 =====
     auto *pbRight = new QWidget(body);
@@ -851,23 +813,23 @@ void PlayerWindow::buildUi()
         prl->addWidget(pbBody, 1);
     }
 
-    // 右侧上下文堆叠：实时(0=云台+样本) / 回放(1=片段列表)
+    // 右侧上下文堆叠：实时(0=云台) / 回放(1=片段列表)
     auto *rightStack = new QStackedWidget(body);
     m_rightStack = rightStack;
     rightStack->setMinimumWidth(280);
     rightStack->setMaximumWidth(380);
-    rightStack->addWidget(m_toolDock);
+    rightStack->addWidget(m_liveRight);
     rightStack->addWidget(pbRight);
 
     // Slim strip shown while the dock is collapsed; one click restores it.
     m_dockReopen = new DockStripButton(body);
     m_dockReopen->setObjectName(QStringLiteral("DockReopen"));
     m_dockReopen->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    m_dockReopen->setIcon(QIcon(icons::glyph(icons::Layers,
-                                             ThemeManager::instance().tokens().text2, 16)));
+    m_dockReopen->setIcon(QIcon(icons::chevron(false,
+                                               ThemeManager::instance().tokens().text2, 16)));
     m_dockReopen->setIconSize(QSize(16, 16));
     m_dockReopen->setCursor(Qt::PointingHandCursor);
-    m_dockReopen->setToolTip(tr("展开样本面板"));
+    m_dockReopen->setToolTip(tr("展开云台面板"));
     m_dockReopen->setFixedWidth(36);
     m_dockReopen->setVisible(false);
     connect(m_dockReopen, &QToolButton::clicked, this, &PlayerWindow::expandToolDock);
@@ -893,6 +855,8 @@ void PlayerWindow::buildUi()
         splitter->setSizes({left, mid, right, 0});
     }
     m_bodySplitter = splitter;
+    // Default: right (PTZ) dock collapsed so the video grid gets maximum width.
+    setDockCollapsed(true);
 
     // Global capture switch (persisted); tiles follow it and can flip it from
     // the AI menu — the window re-broadcasts so every tile stays in sync.
@@ -944,9 +908,7 @@ void PlayerWindow::buildUi()
     connect(m_grid, &VideoGrid::sampleCaptured, this,
             [this](const zp::ChannelRef &, bool ok) {
                 if (ok) {
-                    toastSuccess(tr("已采集样本，可在右侧「样本」中查看"));
-                    m_sampleShown = -1;
-                    updateSampleBadge();
+                    toastSuccess(tr("已采集样本，可在「AI 标注与训练」中查看"));
                 } else {
                     toastInfo(tr("采集失败：需在播放状态且已有检测结果"));
                 }
@@ -998,17 +960,10 @@ void PlayerWindow::openTrainingTool()
     if (!m_trainTool) {
         m_trainTool = new TrainingToolWindow(this);
         m_trainTool->setAttribute(Qt::WA_DeleteOnClose);
-        connect(m_trainTool, &TrainingToolWindow::sampleCountChanged, this,
-                [this](int) {
-                    m_sampleShown = -1;
-                    updateSampleBadge();
-                });
         connect(m_trainTool, &TrainingToolWindow::modelVersionChanged, this,
                 [this](const QString &) { reloadDetector(); });
         connect(m_trainTool, &QObject::destroyed, this, [this]() {
             m_trainTool = nullptr;
-            m_sampleShown = -1;   // labels may have changed while it was open
-            updateSampleBadge();
         });
     }
     m_trainTool->show();
@@ -1016,174 +971,87 @@ void PlayerWindow::openTrainingTool()
     m_trainTool->activateWindow();
 }
 
-void PlayerWindow::updateSampleBadge()
+// Apply the right dock's open/closed visual state (splitter sizes + visibility).
+void PlayerWindow::setDockCollapsed(bool collapsed)
 {
-    const int n = DatasetStore::instance().count();
-    syncSampleTab(n);
-    if (m_sampleCount) {
-        m_sampleCount->setText(n > 0 ? tr("（%1 条）").arg(n) : tr("（空）"));
-    }
-    if (m_dockReopen) {
-        m_dockReopen->setCount(n);
-        m_dockReopen->setToolTip(n > 0 ? tr("展开样本面板（%1 条）").arg(n)
-                                       : tr("展开样本面板"));
-    }
-    if (n != m_sampleShown) {
-        m_sampleShown = n;
-        refreshSampleList();
-    }
-}
-
-// Adds/removes the 样本 tab so an empty dataset leaves no dead tab behind.
-void PlayerWindow::syncSampleTab(int count)
-{
-    if (!m_toolDock || !m_samplePage) {
+    if (!m_bodySplitter || !m_rightStack || !m_dockReopen) {
         return;
     }
-    const int idx = m_toolDock->indexOf(m_samplePage);
-    if (count > 0 && idx < 0) {
-        m_toolDock->addTab(m_samplePage, tr("样本 %1").arg(count));
-    } else if (count == 0 && idx >= 0) {
-        m_toolDock->removeTab(idx);
-        m_samplePage->hide();   // 移除后不再由 QTabWidget 管理，需手动隐藏
-    } else if (count > 0 && idx >= 0) {
-        m_toolDock->setTabText(idx, tr("样本 %1").arg(count));
+    const QList<int> sz = m_bodySplitter->sizes();
+    if (collapsed) {
+        if (sz.size() == 4 && sz.at(2) > 0) {
+            m_dockWidth = sz.at(2);
+        }
+        m_dockCollapsed = true;
+        m_bodySplitter->setSizes({sz.value(0, 280), sz.value(1, 840), 0, 36});
+        m_rightStack->hide();
+        m_dockReopen->show();
+    } else {
+        m_dockCollapsed = false;
+        m_dockReopen->hide();
+        const int target = qBound(240, m_dockWidth, 380);
+        const int middle = qMax(0, sz.value(1, 840) + sz.value(3, 36) - target);
+        m_bodySplitter->setSizes({sz.value(0, 280), middle, target, 0});
+        m_rightStack->show();
     }
 }
 
 void PlayerWindow::collapseToolDock()
 {
-    if (!m_toolDock || !m_dockReopen || m_dockCollapsed) {
+    if (m_dockCollapsed) {
         return;
     }
-    m_dockCollapsed = true;
-    if (m_bodySplitter) {
-        const QList<int> sz = m_bodySplitter->sizes();
-        if (sz.size() == 4 && sz.at(2) > 0) {
-            m_dockWidth = sz.at(2);
-        }
-        m_bodySplitter->setSizes({sz.value(0, 280), sz.value(1, 840), 0, 36});
+    if (m_mode == 0) {
+        m_liveDockCollapsed = true;   // remember the user's live-mode preference
     }
-    m_rightStack->hide();
-    m_dockReopen->show();
+    setDockCollapsed(true);
 }
 
 void PlayerWindow::expandToolDock()
 {
-    if (!m_toolDock || !m_dockReopen || !m_dockCollapsed) {
+    if (!m_dockCollapsed) {
         return;
     }
-    m_dockCollapsed = false;
-    m_dockReopen->hide();
-    if (m_bodySplitter) {
-        const QList<int> sz = m_bodySplitter->sizes();
-        const int target = qMax(240, m_dockWidth);
-        const int middle = qMax(0, sz.value(1, 840) + sz.value(3, 36) - target);
-        m_bodySplitter->setSizes({sz.value(0, 280), middle, target, 0});
+    if (m_mode == 0) {
+        m_liveDockCollapsed = false;  // user explicitly opened the live dock
     }
-    m_rightStack->show();
-    if (m_sampleCount) {
-        m_sampleCount->setText(DatasetStore::instance().count() > 0
-                                   ? tr("（%1 条）").arg(DatasetStore::instance().count())
-                                   : tr("（空）"));
-    }
+    setDockCollapsed(false);
 }
 
-void PlayerWindow::refreshSampleList()
+// Resize the window once at startup so the live video grid lands on a 16:9 area.
+// A square split (2x2 / 3x3 / 4x4) whose every cell is 16:9 has a 16:9 grid, so
+// with the default "自适应(Fit)" aspect the picture fills with no letterbox bars.
+void PlayerWindow::fitVideoAspect()
 {
-    if (!m_sampleLay) {
+    if (m_mode != 0 || !m_grid) {
         return;
     }
-    // Drop every card, keep the trailing stretch.
-    while (m_sampleLay->count() > 1) {
-        QLayoutItem *item = m_sampleLay->takeAt(0);
-        if (QWidget *w = item->widget()) {
-            w->deleteLater();
+    const int gw = m_grid->width();
+    const int gh = m_grid->height();
+    if (gw <= 0 || gh <= 0) {
+        // Layout not settled yet — retry shortly, bounded.
+        if (++m_fitTries < 40) {
+            QTimer::singleShot(50, this, &PlayerWindow::fitVideoAspect);
         }
-        delete item;
-    }
-
-    const QVector<SampleRecord> recs = DatasetStore::instance().load();
-    const int insertAt = m_sampleLay->count() - 1;   // before the stretch
-    if (recs.isEmpty()) {
-        auto *empty = new QLabel(
-            tr("暂无样本。\n开启画面「AI 检查」面板里的「样本采集」后，\n低置信帧会自动收进这里；也可点底栏「采样本」手动保存。"),
-            m_sampleLay->parentWidget());
-        empty->setObjectName(QStringLiteral("SampleEmpty"));
-        empty->setWordWrap(true);
-        empty->setAlignment(Qt::AlignCenter);
-        empty->setContentsMargins(8, 28, 8, 28);
-        m_sampleLay->insertWidget(insertAt, empty);
         return;
     }
-
-    int idx = 0;
-    for (const SampleRecord &r : recs) {
-        int score = 0;
-        for (const AnalysisBox &b : r.boxes) {
-            score = qMax(score, int(b.score * 100));
-        }
-
-        auto *card = new QFrame(m_sampleLay->parentWidget());
-        card->setObjectName(QStringLiteral("SampleCard"));
-        card->setProperty("done", r.done);
-        card->setProperty("sampleId", r.id);
-        card->setCursor(Qt::PointingHandCursor);
-        card->setToolTip(tr("点击进入标注"));
-        card->installEventFilter(this);
-
-        auto *cv = new QVBoxLayout(card);
-        cv->setContentsMargins(10, 8, 10, 8);
-        cv->setSpacing(6);
-
-        auto *row1 = new QHBoxLayout();
-        row1->setSpacing(6);
-        auto *name = new uikit::ElidedLabel(card);
-        name->setObjectName(QStringLiteral("SampleName"));
-        name->setProperty("done", r.done);
-        name->setFullText(r.channel);
-        name->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        row1->addWidget(name, 1);
-        if (score > 0) {
-            const uikit::ChipKind kind = score >= 70 ? uikit::ChipOk
-                                        : score < 40 ? uikit::ChipBad
-                                                     : uikit::ChipWarn;
-            auto *conf = uikit::makeChip(QStringLiteral("%1%").arg(score), kind, card);
-            conf->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-            row1->addWidget(conf);
-        }
-        cv->addLayout(row1);
-
-        auto *row2 = new QHBoxLayout();
-        row2->setSpacing(6);
-        auto *reason = uikit::makeChip(r.reason.isEmpty() ? tr("manual") : r.reason,
-                                       r.done ? uikit::ChipMuted : uikit::ChipWarn, card);
-        reason->setProperty("mono", true);
-        reason->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        auto *status = uikit::makeChip(r.done ? tr("已标注") : tr("待标注"),
-                                       r.done ? uikit::ChipInfo : uikit::ChipWarn, card);
-        status->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        row2->addWidget(reason);
-        row2->addStretch(1);
-        row2->addWidget(status);
-        cv->addLayout(row2);
-
-        m_sampleLay->insertWidget(insertAt + idx, card);
-        ++idx;
-    }
-}
-
-void PlayerWindow::selectSampleTab()
-{
-    if (!m_toolDock || !m_samplePage) {
+    const int targetH = qRound(gw * 9.0 / 16.0);
+    const int delta = targetH - gh;
+    if (qAbs(delta) < 4) {
         return;
     }
-    syncSampleTab(DatasetStore::instance().count());
-    expandToolDock();
-    const int idx = m_toolDock->indexOf(m_samplePage);
-    if (idx >= 0) {
-        m_toolDock->show();
-        m_toolDock->setCurrentIndex(idx);
+    QRect avail = QRect(0, 0, 1440, 880);
+    if (QScreen *scr = QGuiApplication::primaryScreen()) {
+        avail = scr->availableGeometry();
+    }
+    const int newH = qBound(minimumHeight(), height() + delta, avail.height());
+    if (newH == height()) {
+        return;
+    }
+    resize(width(), newH);
+    // Keep the window fully on-screen after growing.
+    if (frameGeometry().bottom() > avail.bottom()) {
+        move(x(), qMax(avail.top(), avail.bottom() - height()));
     }
 }
 
@@ -1263,23 +1131,6 @@ void PlayerWindow::resizeEvent(QResizeEvent *event)
 
 bool PlayerWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    // Sample card in the right dock: a click opens the training tool straight
-    // on that record (mirrors the prototype's card -> workbench jump).
-    if (auto *w = qobject_cast<QWidget *>(watched)) {
-        if (w->objectName() == QLatin1String("SampleCard")
-            && event->type() == QEvent::MouseButtonRelease) {
-            auto *me = static_cast<QMouseEvent *>(event);
-            if (me->button() == Qt::LeftButton) {
-                const QString id = w->property("sampleId").toString();
-                openTrainingTool();
-                if (m_trainTool) {
-                    m_trainTool->openRecordById(id);
-                }
-                return true;
-            }
-        }
-    }
-
     // Layout buttons: show the split count on hover for a moment, then let it
     // auto-hide after ~1.6 s even while the pointer stays on the button.
     if (auto *btn = qobject_cast<QToolButton *>(watched)) {
@@ -1431,15 +1282,9 @@ void PlayerWindow::onStreamFailed(const ChannelRef &ch, const QString &message)
 
 void PlayerWindow::updatePtzPanel()
 {
-    // 云台 Tab 始终可见：不支持 PTZ 时面板内部显示内联说明并禁用控件，
-    // 让用户明确知道原因和下一步（选支持云台的通道），而不是隐藏整个 Tab。
+    // 云台面板不再是 Tab：不支持 PTZ 时面板内部显示内联说明并禁用控件。
+    // 收起/展开由用户通过右侧细条控制，选通道不强制展开。
     Q_UNUSED(m_activePtzCapable);
-    if (m_toolDock && m_ptz && m_active.isValid()) {
-        const int ptzIdx = m_toolDock->indexOf(m_ptz);
-        if (ptzIdx >= 0) {
-            m_toolDock->setTabEnabled(ptzIdx, true);
-        }
-    }
 }
 
 void PlayerWindow::onActiveChannelChanged(const ChannelRef &ch, const QString &name, bool ptzCapable)
@@ -1538,6 +1383,9 @@ void PlayerWindow::setMode(int mode)
             queryPlaybackDay();
         }
     }
+
+    // 右栏：回放必须显示片段列表（展开）；实时恢复用户偏好（默认收起）。
+    setDockCollapsed(mode == 1 ? false : m_liveDockCollapsed);
 }
 
 void PlayerWindow::onModeAi()
@@ -1917,8 +1765,6 @@ void PlayerWindow::onGlobalCapture()
         return;
     }
     t->captureSample(QStringLiteral("manual"));
-    m_sampleShown = -1;
-    updateSampleBadge();
 }
 
 void PlayerWindow::openDirect(const QUrl &url)

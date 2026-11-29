@@ -121,12 +121,10 @@ private:
     void toastSuccess(const QString &text);
     void toastError(const QString &text);
     void openTrainingTool();
-    void updateSampleBadge();
-    void refreshSampleList();
-    void selectSampleTab();
-    void syncSampleTab(int count);
     void collapseToolDock();
     void expandToolDock();
+    void setDockCollapsed(bool collapsed);   // visual apply only
+    void fitVideoAspect();                    // size window so the grid area is 16:9
     void reloadDetector();
     void rebuildSegmentList(const QList<zp::RecordingSegment> &segments);
     void highlightSegmentInList(qlonglong recordId);
@@ -146,16 +144,13 @@ private:
     VideoGrid *m_grid = nullptr;
     PtzPanel *m_ptz = nullptr;
     Toast *m_toast = nullptr;
-    QTabWidget *m_toolDock = nullptr;
-    QScrollArea *m_sampleScroll = nullptr;
-    QVBoxLayout *m_sampleLay = nullptr;   // holds the sample cards + trailing stretch
-    QWidget *m_samplePage = nullptr;      // "样本" tab body (added dynamically)
-    QLabel *m_sampleCount = nullptr;      // header count text inside the tab
+    QWidget *m_liveRight = nullptr;       // live-mode right dock (header + PTZ), no samples
     DockStripButton *m_dockReopen = nullptr;  // slim strip shown while the dock is collapsed
-    QSplitter *m_bodySplitter = nullptr;  // tree | grid | tool dock | reopen strip
-    bool m_dockCollapsed = false;
+    QSplitter *m_bodySplitter = nullptr;  // tree | grid | right dock | reopen strip
+    bool m_dockCollapsed = true;          // right dock starts collapsed (max video area)
+    bool m_liveDockCollapsed = true;      // user's preference for the live PTZ dock
     int m_dockWidth = 320;                // last expanded dock width
-    int m_sampleShown = -1;          // last rendered sample count
+    int m_fitTries = 0;                   // bounded retries for the 16:9 startup fit
     TrainingToolWindow *m_trainTool = nullptr;
     AnalysisService *m_analysis = nullptr;   // per-window AI scheduler
     IFrameAnalyzer *m_detector = nullptr;    // owned; YOLO analyzer (may be null)
