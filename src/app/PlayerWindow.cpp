@@ -430,6 +430,7 @@ void PlayerWindow::buildUi()
     userBtn->setIcon(QIcon(icons::dot(QColor(0x10, 0xB9, 0x81), 8)));
     userBtn->setIconSize(QSize(8, 8));
     userBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    userBtn->setFixedHeight(30);
     userBtn->setCursor(Qt::PointingHandCursor);
     userBtn->setPopupMode(QToolButton::InstantPopup);
     auto *userMenu = new QMenu(userBtn);
@@ -701,30 +702,7 @@ void PlayerWindow::buildUi()
         auto *cl = new QHBoxLayout(ctrl);
         cl->setContentsMargins(14, 0, 14, 0);
         cl->setSpacing(8);
-        // 控制条（按 HTML 回放样式）：上一段 · 圆形播放键 · 时间 · 倍速
-        auto *prevBtn = new QToolButton(ctrl);
-        prevBtn->setObjectName(QStringLiteral("FooterBtn"));
-        prevBtn->setText(tr("上一段"));
-        prevBtn->setIcon(QIcon(icons::glyph(icons::FastSkip,
-                                            ThemeManager::instance().tokens().text2, 14)));
-        prevBtn->setIconSize(QSize(14, 14));
-        prevBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        prevBtn->setCursor(Qt::PointingHandCursor);
-        connect(prevBtn, &QToolButton::clicked, this, [this]() {
-            // 从当前时刻往前找：靠近段首时跳上一段末尾，否则回到本段开头。
-            int idx = -1;
-            for (int i = 0; i < m_pbSegs.size(); ++i) {
-                if (m_pbSegs[i].recordId == m_pbRecordId) { idx = i; break; }
-            }
-            if (idx > 0) {
-                const RecordingSegment s = m_pbSegs.at(idx - 1);
-                seekPlayback(s.startMs);
-            } else if (idx == 0) {
-                seekPlayback(m_pbSegs.at(0).startMs);
-            }
-        });
-        cl->addWidget(prevBtn);
-
+        // 控制条（按 HTML 回放样式）：圆形播放键 · 时间 · 倍速
         m_pbPlayBtn = new QToolButton(ctrl);
         m_pbPlayBtn->setObjectName(QStringLiteral("PlayRound"));
         m_pbPlayBtn->setCheckable(true);

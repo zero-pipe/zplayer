@@ -285,9 +285,9 @@ QToolButton#WinClose:hover { color: #FFFFFF; }
 QToolButton#UserBtn {
     background: %bgInput%;
     border: 1px solid %border%;
-    border-radius: 16px;
+    border-radius: 15px;
     color: %text%;
-    padding: 4px 14px 4px 6px;
+    padding: 0 14px 0 10px;
 }
 QToolButton#UserBtn:hover { border-color: %accent%; }
 QToolButton#UserBtn::menu-indicator { image: none; }
