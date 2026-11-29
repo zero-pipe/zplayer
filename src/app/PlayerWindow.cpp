@@ -1626,7 +1626,8 @@ void PlayerWindow::onPlaybackStarted(const ChannelRef &ch, qlonglong recordId,
             + tr("（回放）");
     if (m_pbGrid) {
         m_pbGrid->closeStream(m_pbRef);
-        m_pbGrid->openStream(m_pbRef, name, false, url);
+        // livePreview=false：回放是定长录像，播到尾不自动重连（回放自带看门狗）。
+        m_pbGrid->openStream(m_pbRef, name, false, url, false);
     }
     if (m_pbTimeline) {
         m_pbTimeline->setPosition(segStartMs);

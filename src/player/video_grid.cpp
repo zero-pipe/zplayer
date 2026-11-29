@@ -359,7 +359,7 @@ void VideoGrid::setVideoSettings(const VideoSettings &settings)
 }
 
 void VideoGrid::openStream(const ChannelRef &ch, const QString &name,
-                           bool ptzCapable, const QUrl &url)
+                           bool ptzCapable, const QUrl &url, bool livePreview)
 {
     int index = indexOf(ch);
     if (index < 0) {
@@ -383,6 +383,7 @@ void VideoGrid::openStream(const ChannelRef &ch, const QString &name,
 
     selectIndex(index);
     if (VideoTile *tile = m_tiles.value(index)) {
+        tile->setLivePreview(livePreview);
         tile->play(url);
     }
     updateEmptyState();

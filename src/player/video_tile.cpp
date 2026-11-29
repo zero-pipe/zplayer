@@ -79,6 +79,8 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
     m_retryBtn->hide();
     connect(m_retryBtn, &QPushButton::clicked, this, [this]() {
         if (m_state == Failed) {
+            // 用户手动重试：清空自愈计数，重新给满额度的自动重连机会
+            m_reconnectAttempts = 0;
             emit retryRequested(m_channel);
         }
     });
@@ -136,13 +138,53 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
     vl->setSpacing(0);
     vl->addWidget(stageWidget, 1);
 
+    // 直播自愈定时器：首帧看门狗 + 重连退避。仅直播生效。
+    m_firstFrameTimer = new QTimer(this);
+    m_firstFrameTimer->setSingleShot(true);
+    connect(m_firstFrameTimer, &QTimer::timeout, this, [this]() {
+        if (m_state == Connecting) {
+            scheduleReconnect(QStringLiteral("first-frame-timeout"));
+        }
+    });
+    m_reconnectTimer = new QTimer(this);
+    m_reconnectTimer->setSingleShot(true);
+    connect(m_reconnectTimer, &QTimer::timeout, this, &VideoTile::doAutoReconnect);
+
+    // 播放中卡死看门狗：直播状态仍是 Playing、但 time-pos 超过 15s 不前进（真正冻帧，
+    // 而非静止画面——静止场景 time-pos 仍会走）→ 判定流已死，自动重连。
+    m_stallTimer = new QTimer(this);
+    m_stallTimer->setInterval(4000);
+    connect(m_stallTimer, &QTimer::timeout, this, [this]() {
+        if (m_state != Playing || !m_liveReconnect || m_intentionalStop || m_isVod) {
+            return;
+        }
+        if (m_lastPosAdvanceMs > 0
+            && QDateTime::currentMSecsSinceEpoch() - m_lastPosAdvanceMs > 15000) {
+            scheduleReconnect(QStringLiteral("stall"));
+        }
+    });
+    connect(m_player, &IMediaPlayer::positionChanged, this, [this](double pos) {
+        if (pos != m_lastPos) {
+            m_lastPos = pos;
+            m_lastPosAdvanceMs = QDateTime::currentMSecsSinceEpoch();
+        }
+    });
+
     connect(m_player, &IMediaPlayer::started, this, [this]() {
+        // 出画即成功：清掉看门狗、复位重连计数，避免健康流被误重连
+        disarmFirstFrameWatchdog();
+        m_reconnectAttempts = 0;
+        m_lastPos = -1.0;
+        m_lastPosAdvanceMs = QDateTime::currentMSecsSinceEpoch();
         m_hasPlayed = true;
         maybeShowHint();
         setState(Playing, tr("播放中"));
         m_stage->setCurrentWidget(m_video ? m_video : m_overlay);
     });
     connect(m_player, &IMediaPlayer::stopped, this, [this]() {
+        // 记录停止前是否真的在播：只有"正在播→流结束"才是意外断流需要重连；
+        // 连接期/切换文件时 mpv 也会发 stopped，那种不算断流（否则会误重连打架）。
+        const bool wasPlaying = (m_state == Playing);
         if (m_state != Failed) {
             setState(Idle, tr("已停止"));
         }
@@ -151,10 +193,17 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
         }
         // Reaching the end of the file during a scan is the normal finish.
         finishScan();
+        // 直播流意外结束（设备断流/ZLM 关流）→ 自动重连；用户主动停止或点播正常结束不重连。
+        if (wasPlaying && !m_intentionalStop && m_liveReconnect) {
+            scheduleReconnect(QStringLiteral("stream-ended"));
+        }
     });
     connect(m_player, &IMediaPlayer::failed, this, [this](const QString &msg) {
         setState(Failed, tr("播放失败"));
         m_overlayText->setToolTip(msg);
+        if (!m_intentionalStop && m_liveReconnect) {
+            scheduleReconnect(QStringLiteral("player-failed"));
+        }
     });
 
     connect(m_player, &IMediaPlayer::stateChanged, this, [this](MediaState s) {
@@ -172,6 +221,17 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
 
 VideoTile::~VideoTile()
 {
+    // 析构期间的 stop 不应再触发自愈（对象即将销毁）
+    m_intentionalStop = true;
+    if (m_firstFrameTimer) {
+        m_firstFrameTimer->stop();
+    }
+    if (m_reconnectTimer) {
+        m_reconnectTimer->stop();
+    }
+    if (m_stallTimer) {
+        m_stallTimer->stop();
+    }
     if (m_player) {
         m_player->stop();
     }
@@ -186,18 +246,89 @@ void VideoTile::play(const QUrl &url)
     // Local files are on-demand; platform streams are live previews and get
     // no transport controls.
     m_isVod = url.isLocalFile();
+    // 直播允许自动重连（手动的每次起播都视为用户发起，需允许自愈）。重连计数由
+    // started/失败路径维护：成功清零、失败累加，所以此处不清零，避免死流无限重试。
+    m_liveReconnect = m_livePreview && !url.isLocalFile();
+    m_intentionalStop = false;
+    // 这是用户/系统发起的一次起播：取消任何排队的重连，避免与本次起播打架
+    if (m_reconnectTimer) {
+        m_reconnectTimer->stop();
+    }
     setState(Connecting, tr("连接中…"));
     positionControlBar();
     m_player->open(url);
     m_player->play();
     m_player->setMuted(m_muted);   // keep the saved audio choice per stream
+    armFirstFrameWatchdog();
+    if (m_stallTimer) {
+        m_stallTimer->start();
+    }
 }
 
 void VideoTile::stop()
 {
+    // 主动停止：关闭自愈，避免停看后又被看门狗/断流事件自动拉起
+    m_intentionalStop = true;
+    disarmFirstFrameWatchdog();
+    if (m_reconnectTimer) {
+        m_reconnectTimer->stop();
+    }
+    if (m_stallTimer) {
+        m_stallTimer->stop();
+    }
     if (m_player) {
         m_player->stop();
     }
+}
+
+void VideoTile::armFirstFrameWatchdog()
+{
+    disarmFirstFrameWatchdog();
+    if (!m_liveReconnect || m_intentionalStop) {
+        return;
+    }
+    // 直播起播后 8s 仍未出画 → 判定这次拉流没成功（GB 起流慢/首发连接失败），自动重连。
+    m_firstFrameTimer->start(8000);
+}
+
+void VideoTile::disarmFirstFrameWatchdog()
+{
+    if (m_firstFrameTimer) {
+        m_firstFrameTimer->stop();
+    }
+}
+
+void VideoTile::scheduleReconnect(const QString &reason)
+{
+    if (!m_liveReconnect || m_intentionalStop || m_isVod) {
+        return;
+    }
+    if (m_reconnectTimer && m_reconnectTimer->isActive()) {
+        return;   // 已有一次重连在排队，别叠加
+    }
+    constexpr int kMaxReconnect = 6;
+    if (m_reconnectAttempts >= kMaxReconnect) {
+        // 连续失败达上限：停在 Failed，露出「重试」按钮交给用户
+        setState(Failed, tr("播放失败，请点击重试"));
+        return;
+    }
+    ++m_reconnectAttempts;
+    // 前几次快速重连吸收起流瞬态，之后再退避，避免狂拉设备
+    const int delayMs = m_reconnectAttempts <= 3 ? 400 : 1500;
+    qInfo().noquote() << "[live-reconnect]" << m_channel.channelId << reason
+                      << "attempt" << m_reconnectAttempts << "delay" << delayMs << "ms";
+    setState(Connecting, tr("连接中断，正在重连(%1)…").arg(m_reconnectAttempts));
+    m_reconnectTimer->start(delayMs);
+}
+
+void VideoTile::doAutoReconnect()
+{
+    if (m_intentionalStop || !m_liveReconnect || m_isVod) {
+        return;
+    }
+    // 重新向平台取流（URL 可能已变/需重新拉起推流），经 PlayerWindow→startPlay→openStream
+    // 回到本窗格的 play()，再次起播并重新武装首帧看门狗。
+    emit retryRequested(m_channel);
 }
 
 void VideoTile::applyVideoSettings(const VideoSettings &settings)
@@ -305,12 +436,20 @@ void VideoTile::captureSample(const QString &reason)
 
 void VideoTile::showConnecting(const QString &text)
 {
+    // 直播取流占位：进入取流即视为一次直播连接尝试，允许后续 HTTP/建流失败自动重连。
+    // 回放网格不会走到这里；这里以 m_livePreview 为准，避免误把回放标成直播。
+    m_liveReconnect = m_livePreview;
+    m_intentionalStop = false;
     setState(Connecting, text.isEmpty() ? tr("连接中…") : text);
 }
 
 void VideoTile::showFailed(const QString &text)
 {
     setState(Failed, text.isEmpty() ? tr("播放失败") : text);
+    // 取流在 HTTP 层就失败（如 GB 起流超时/设备未响应）：直播自动重连，点播不重连。
+    if (!m_intentionalStop && m_liveReconnect && !m_isVod) {
+        scheduleReconnect(QStringLiteral("stream-failed"));
+    }
 }
 
 void VideoTile::setState(State state, const QString &text)

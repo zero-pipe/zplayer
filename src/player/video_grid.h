@@ -31,9 +31,10 @@ public:
     void setLayoutKind(Layout kind);
     Layout layoutKind() const { return m_kind; }
 
-    // Open (or re-focus) a stream in the grid.
+    // Open (or re-focus) a stream in the grid. livePreview=false marks a fixed-length
+    // recording (VOD) playback so the tile won't auto-reconnect when it reaches the end.
     void openStream(const zp::ChannelRef &ch, const QString &name,
-                    bool ptzCapable, const QUrl &url);
+                    bool ptzCapable, const QUrl &url, bool livePreview = true);
     void closeStream(const zp::ChannelRef &ch);
     void stopAll();
 

@@ -25,6 +25,7 @@ class QFrame;
 class QResizeEvent;
 class TimelineSlider;
 class QHBoxLayout;
+class QTimer;
 QT_END_NAMESPACE
 
 namespace zp {
@@ -126,6 +127,10 @@ public:
     // makes sense for live streams; transport controls only for files.
     bool isVod() const { return m_isVod; }
     bool isPlaying() const { return m_state == Playing; }
+    // Mark whether the next opened stream is a live preview (auto-reconnect on
+    // drop) or a fixed-length recording (no reconnect). Recording playback uses
+    // non-local HTTP URLs, so isLocalFile() alone can't tell them apart.
+    void setLivePreview(bool on) { m_livePreview = on; }
 
     // ---- Smart timeline ----
     // Fast offline pass over the file at high playback speed, recording when
@@ -172,6 +177,13 @@ private:
     void updateSelectionRing();
     void updateMuteUi();
     void takeSnapshot();
+
+    // 直播自愈（对齐网页端）：GB 等推流起流慢/断流时，自动重连而不是等用户点「重试」。
+    // 仅对直播（非本地点播）生效；用户主动 stop/关闭 时经 m_intentionalStop 关闭自愈。
+    void armFirstFrameWatchdog();
+    void disarmFirstFrameWatchdog();
+    void scheduleReconnect(const QString &reason);
+    void doAutoReconnect();
 
     // Transport bar (only built when the engine supports playback control).
     void updateTransportUi();
@@ -253,6 +265,15 @@ private:
     double m_duration = -1.0;
     bool m_scrubbing = false;
     bool m_hasPlayed = false;   // a stream has been shown (keep last frame)
+    bool m_intentionalStop = false;   // user/grid stop → suppress auto reconnect
+    bool m_liveReconnect = false;     // current stream is a live preview (auto-heal on)
+    bool m_livePreview = true;        // this openStream() is a live preview (default)
+    int m_reconnectAttempts = 0;      // consecutive failed reconnect attempts
+    QTimer *m_firstFrameTimer = nullptr;   // live: no picture within N s → reconnect
+    QTimer *m_reconnectTimer = nullptr;    // live: backoff before the next retry
+    QTimer *m_stallTimer = nullptr;        // live: playing but PTS not advancing → reconnect
+    qint64 m_lastPosAdvanceMs = 0;         // last time time-pos moved
+    double m_lastPos = -1.0;               // last time-pos seen
     bool m_hovered = false;     // pointer over the video (small-tile bar)
     QLabel *m_hint = nullptr;   // one-time usage hint over the video
     void maybeShowHint();
