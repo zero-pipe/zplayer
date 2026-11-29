@@ -193,7 +193,10 @@ TrainingToolWindow::TrainingToolWindow(QWidget *parent)
     : QDialog(parent)
 {
     setObjectName(QStringLiteral("TrainingTool"));
-    setWindowTitle(tr("Zeroo AI 训练工具 · 本地"));
+    setWindowTitle(tr("AI训练"));
+    // 标题栏图标与播放器工具栏的 AI 训练入口保持一致（icons::Brain）。
+    setWindowIcon(QIcon(icons::glyph(icons::Brain,
+                                     ThemeManager::instance().tokens().accent, 64)));
     setWindowFlag(Qt::Window, true);
     setModal(false);
     setMinimumSize(1080, 720);
@@ -369,7 +372,7 @@ QWidget *TrainingToolWindow::buildQueuePage()
     m_queue->setHorizontalHeaderLabels(
         {QString(), tr("文件名"), tr("触发类型"), tr("置信度"), tr("状态"), QString()});
     m_queue->verticalHeader()->setVisible(false);
-    m_queue->verticalHeader()->setDefaultSectionSize(36);
+    m_queue->verticalHeader()->setDefaultSectionSize(40);
     m_queue->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_queue->setSelectionMode(QAbstractItemView::SingleSelection);
     m_queue->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -395,7 +398,7 @@ QWidget *TrainingToolWindow::buildQueuePage()
     foot->setSpacing(8);
     auto *clearSel = new QPushButton(tr("清空选中"), page);
     clearSel->setObjectName(QStringLiteral("GhostBtn"));
-    m_annotateBtn = new QPushButton(tr("标注选中样本 →"), page);
+    m_annotateBtn = new QPushButton(tr("标注选中样本"), page);
     m_annotateBtn->setObjectName(QStringLiteral("PrimaryButton"));
     m_annotateBtn->setCursor(Qt::PointingHandCursor);
     foot->addWidget(clearSel);
@@ -470,8 +473,8 @@ void TrainingToolWindow::updateAnnotateButtons()
         return;
     }
     const int n = selectedQueueRowsCount();
-    m_annotateBtn->setText(n > 0 ? tr("标注选中样本 (%1) →").arg(n)
-                                 : tr("标注选中样本 →"));
+    m_annotateBtn->setText(n > 0 ? tr("标注选中样本 (%1)").arg(n)
+                                 : tr("标注选中样本"));
     m_annotateBtn->setEnabled(m_queue && m_queue->rowCount() > 0);
 }
 
@@ -537,9 +540,19 @@ void TrainingToolWindow::reloadQueue()
         c4->setData(kRoleChipText, r.done ? tr("已标注") : tr("待处理"));
         m_queue->setItem(i, 4, c4);
 
-        auto *c5 = new QTableWidgetItem(tr("进入标注 →"));
-        c5->setForeground(tk.accent);
-        m_queue->setItem(i, 5, c5);
+        // 行内操作改成真正的按钮，不再用「进入标注 →」这样的文字链。
+        auto *cellHost = new QWidget(m_queue);
+        auto *cellLay = new QHBoxLayout(cellHost);
+        cellLay->setContentsMargins(2, 0, 6, 0);
+        cellLay->setSpacing(0);
+        auto *openBtn = new QPushButton(tr("进入标注"), cellHost);
+        openBtn->setObjectName(QStringLiteral("TableActionBtn"));
+        openBtn->setCursor(Qt::PointingHandCursor);
+        openBtn->setFixedHeight(24);
+        openBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        connect(openBtn, &QPushButton::clicked, this, [this, i]() { openRecord(i); });
+        cellLay->addWidget(openBtn, 1);
+        m_queue->setCellWidget(i, 5, cellHost);
     }
     m_loadingQueue = false;
     m_queueInfo->setText(tr("（%1 条样本）").arg(m_records.size()));
@@ -634,7 +647,7 @@ QWidget *TrainingToolWindow::buildAnnotatePage()
     fh->setSpacing(8);
     auto *prev = new QPushButton(tr("← 上一张 (A)"), foot);
     prev->setObjectName(QStringLiteral("GhostBtn"));
-    auto *next = new QPushButton(tr("下一张 (D) →"), foot);
+    auto *next = new QPushButton(tr("下一张 (D)"), foot);
     next->setObjectName(QStringLiteral("GhostBtn"));
     auto *save = new QPushButton(tr("保存并下一张"), foot);
     save->setObjectName(QStringLiteral("PrimaryButton"));
@@ -934,7 +947,7 @@ QWidget *TrainingToolWindow::buildQcPage()
     refresh->setObjectName(QStringLiteral("GhostBtn"));
     auto *dirBtn = new QPushButton(tr("数据集目录…"), page);
     dirBtn->setObjectName(QStringLiteral("GhostBtn"));
-    auto *exp = new QPushButton(tr("导出数据集并开始训练 →"), page);
+    auto *exp = new QPushButton(tr("导出数据集并开始训练"), page);
     exp->setObjectName(QStringLiteral("PrimaryButton"));
     exp->setCursor(Qt::PointingHandCursor);
     foot->addWidget(refresh);
@@ -1207,7 +1220,7 @@ QWidget *TrainingToolWindow::buildEvalPage()
     auto *foot = new QHBoxLayout();
     auto *refresh = new QPushButton(tr("刷新"), page);
     refresh->setObjectName(QStringLiteral("GhostBtn"));
-    auto *publish = new QPushButton(tr("进入发布部署 →"), page);
+    auto *publish = new QPushButton(tr("进入发布部署"), page);
     publish->setObjectName(QStringLiteral("PrimaryButton"));
     publish->setCursor(Qt::PointingHandCursor);
     foot->addWidget(refresh);

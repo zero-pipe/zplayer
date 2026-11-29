@@ -495,6 +495,21 @@ QTableWidget#QueueTable QHeaderView::section {
     font-weight: 700;
     font-size: 11px;
 }
+/* 待标注队列的行内操作按钮（进入标注）：小号描边按钮，悬停主题蓝。 */
+QPushButton#TableActionBtn {
+    background: %bgPanel%;
+    border: 1px solid %border%;
+    border-radius: 6px;
+    color: %accent%;
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#TableActionBtn:hover {
+    background: %accentSoft%;
+    border-color: %accent%;
+}
+QPushButton#TableActionBtn:pressed { background: %accentSoft2%; }
 
 /* Training progress + dark console */
 QProgressBar#TrainProgress {
