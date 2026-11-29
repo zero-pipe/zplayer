@@ -1728,13 +1728,22 @@ void PlayerWindow::onPbTick()
     if (posSec < 0.0) {
         return; // 流还未真正建立，不要把假位置写到界面上
     }
-    // mpv 在流结束时 keep-open 会自己暂停：同步按钮状态，避免界面显示"暂停"实际已停。
-    if (player->state() == MediaState::Paused && m_pbPlaying) {
+    const qint64 pos = m_pbSegStart + qint64(posSec * 1000.0);
+
+    // 单段播完（mpv keep-open 结束时转为 Paused/Stopped）：自动续播紧邻的下一段。
+    // 手动暂停不会走到这里 —— 用户暂停时 m_pbPlaying 已置 false，本函数直接返回。
+    const MediaState st = player->state();
+    if ((st == MediaState::Paused || st == MediaState::Stopped) && m_pbPlaying) {
+        // 只有「确实播放过一段时间」才认为是播完；起播即失败时不要级联跳段。
+        if (m_pbLastRealPos > 0.5 && advancePlaybackToNext()) {
+            return;   // seekPlayback 已停旧起新，onPlaybackStarted 会重启计时器
+        }
+        // 没有可续的下一段（或起播失败）：停在段尾并同步按钮状态。
         m_pbPlaying = false;
         if (m_pbTimer) m_pbTimer->stop();
         if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(true); }
+        toastInfo(m_pbLastRealPos > 0.5 ? tr("本段回放结束") : tr("回放未能播放"));
     }
-    const qint64 pos = m_pbSegStart + qint64(posSec * 1000.0);
     if (m_pbTimeline) m_pbTimeline->setPosition(pos);
     if (m_pbTimeLabel) {
         m_pbTimeLabel->setText(QDateTime::fromMSecsSinceEpoch(pos)
@@ -1751,6 +1760,31 @@ void PlayerWindow::onPbTick()
         m_pbStallTicks = 0;
     }
     m_pbLastRealPos = posSec;
+}
+
+// 当前片段播完 → 自动续播「紧邻」的下一段（间隔 ≤3s 才算连续播放，
+// 避免跨越数小时空档突然跳转）。整条链的推进由客户端负责：平台每次只按
+// recordId + 起始时间提供单段流，切段要客户端重新发起 startPlayback。
+bool PlayerWindow::advancePlaybackToNext()
+{
+    int idx = -1;
+    for (int i = 0; i < m_pbSegs.size(); ++i) {
+        if (m_pbSegs.at(i).recordId == m_pbRecordId) { idx = i; break; }
+    }
+    if (idx < 0 || idx + 1 >= m_pbSegs.size()) {
+        return false;
+    }
+    const RecordingSegment &cur = m_pbSegs.at(idx);
+    const RecordingSegment &next = m_pbSegs.at(idx + 1);
+    if (next.endMs <= next.startMs) {
+        return false;   // 退化片段，防死循环
+    }
+    const qint64 gap = next.startMs - cur.endMs;
+    if (gap < -3000 || gap > 3000) {
+        return false;   // 空档过大：不自动跳转
+    }
+    seekPlayback(next.startMs);
+    return true;
 }
 
 void PlayerWindow::onPlaybackStopped(const ChannelRef &ch, qlonglong recordId)

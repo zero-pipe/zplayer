@@ -132,6 +132,8 @@ private:
     void showPbEmptyState(const QString &title, const QString &hint);
     void snapshotActiveTile();
     void refreshPbPlayIcon();
+    // 当前回放片段播完后，自动续播紧邻的下一段（间隔很小才算连续）。返回是否已切段。
+    bool advancePlaybackToNext();
 
     // Frameless custom title bar helpers.
     void toggleMaximize();
