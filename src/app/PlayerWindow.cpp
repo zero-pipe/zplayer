@@ -48,7 +48,6 @@
 #include <QSignalBlocker>
 #include <QSizeGrip>
 #include <QSplitter>
-#include <QStatusBar>
 #include <QTabWidget>
 #include <QScrollArea>
 #include <QTimer>
@@ -338,18 +337,43 @@ void PlayerWindow::buildUi()
     tb->addWidget(logo);
     tb->addWidget(appName);
 
+    // ---- 方案二：全局模式 Tab（实时预览 / 录像回放）放在顶栏，紧挨品牌 ----
+    {
+        auto *divider = new QFrame(topBar);
+        divider->setObjectName(QStringLiteral("TopDivider"));
+        divider->setFixedSize(1, 20);
+        tb->addSpacing(6);
+        tb->addWidget(divider);
+        tb->addSpacing(6);
+
+        m_modeTabs = new ModeTabBar(topBar);
+        m_modeTabs->setFixedWidth(232);
+        connect(m_modeTabs, &ModeTabBar::currentModeChanged,
+                this, &PlayerWindow::setMode);
+        tb->addWidget(m_modeTabs);
+    }
+
     tb->addStretch(1);
 
-    // Theme quick-toggle (sun/moon) — icon button, toggles directly.
+    // ---- 顶栏功能图标：细线单色，随主题变色，hover 变主题蓝 ----
+    auto mkGlyphIcon = [](icons::Glyph g, int sz, const QColor &normal,
+                          const QColor &active) {
+        QIcon ic;
+        ic.addPixmap(icons::glyph(g, normal, sz), QIcon::Normal, QIcon::Off);
+        ic.addPixmap(icons::glyph(g, active, sz), QIcon::Active, QIcon::Off);
+        return ic;
+    };
+
+    // 日间 / 夜间切换（夜间时显示太阳，日间时显示月亮）
     auto *themeBtn = new QToolButton(topBar);
     themeBtn->setObjectName(QStringLiteral("IconBtn"));
-    themeBtn->setIconSize(QSize(22, 22));
+    themeBtn->setIconSize(QSize(18, 18));
     themeBtn->setCursor(Qt::PointingHandCursor);
-    themeBtn->setToolTip(tr("切换主题（深/浅）"));
-    auto refreshThemeIcon = [themeBtn]() {
+    themeBtn->setToolTip(tr("切换日间 / 夜间模式"));
+    auto refreshThemeIcon = [themeBtn, mkGlyphIcon]() {
+        const ThemeTokens &t = ThemeManager::instance().tokens();
         const bool dark = ThemeManager::instance().presetName() == QLatin1String("dark");
-        // Show a sun while in dark mode (click → light), a moon while in light.
-        themeBtn->setIcon(QIcon(dark ? icons::sunIcon(22) : icons::moonIcon(22)));
+        themeBtn->setIcon(mkGlyphIcon(dark ? icons::Sun : icons::Moon, 18, t.text2, t.accent));
     };
     refreshThemeIcon();
     connect(themeBtn, &QToolButton::clicked, this, [this]() {
@@ -362,35 +386,50 @@ void PlayerWindow::buildUi()
     connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
             themeBtn, refreshThemeIcon);
     tb->addWidget(themeBtn);
-    tb->addSpacing(4);
+    tb->addSpacing(2);
 
-    // ---- AI 训练：图标按钮，紧挨设置按钮（左侧） ----
+    // AI 标注与训练（大脑 + 放大镜细线图标）
     auto *aiBtn = new QToolButton(topBar);
     aiBtn->setObjectName(QStringLiteral("IconBtn"));
-    aiBtn->setIconSize(QSize(22, 22));
+    aiBtn->setIconSize(QSize(18, 18));
     aiBtn->setCursor(Qt::PointingHandCursor);
     aiBtn->setToolTip(tr("AI训练"));
-    aiBtn->setIcon(QIcon(icons::aiTrainIcon(22)));
+    auto refreshAiIcon = [aiBtn, mkGlyphIcon]() {
+        const ThemeTokens &t = ThemeManager::instance().tokens();
+        aiBtn->setIcon(mkGlyphIcon(icons::Brain, 18, t.text2, t.accent));
+    };
+    refreshAiIcon();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged, aiBtn, refreshAiIcon);
     connect(aiBtn, &QToolButton::clicked, this, &PlayerWindow::onModeAi);
     tb->addWidget(aiBtn);
-    tb->addSpacing(4);
+    tb->addSpacing(2);
 
-    // Settings — gear + wrench icon, opens the settings window directly.
+    // 系统设置（齿轮细线图标）
     auto *settingsBtn = new QToolButton(topBar);
     settingsBtn->setObjectName(QStringLiteral("IconBtn"));
-    settingsBtn->setIconSize(QSize(22, 22));
+    settingsBtn->setIconSize(QSize(18, 18));
     settingsBtn->setCursor(Qt::PointingHandCursor);
-    settingsBtn->setToolTip(tr("设置"));
-    settingsBtn->setIcon(QIcon(icons::settingsIcon(22)));
+    settingsBtn->setToolTip(tr("系统设置"));
+    auto refreshSettingsIcon = [settingsBtn, mkGlyphIcon]() {
+        const ThemeTokens &t = ThemeManager::instance().tokens();
+        settingsBtn->setIcon(mkGlyphIcon(icons::Gear, 18, t.text2, t.accent));
+    };
+    refreshSettingsIcon();
+    connect(&ThemeManager::instance(), &ThemeManager::themeChanged,
+            settingsBtn, refreshSettingsIcon);
     connect(settingsBtn, &QToolButton::clicked, this, &PlayerWindow::openSettings);
     tb->addWidget(settingsBtn);
 
-    tb->addSpacing(4);
+    tb->addSpacing(8);
 
+    // 当前用户胶囊（绿点 + 用户名，点击展开退出登录）
     auto *userBtn = new QToolButton(topBar);
     userBtn->setObjectName(QStringLiteral("UserBtn"));
     userBtn->setText(m_session.username.isEmpty() ? QStringLiteral("user")
                                                    : m_session.username);
+    userBtn->setIcon(QIcon(icons::dot(QColor(0x10, 0xB9, 0x81), 8)));
+    userBtn->setIconSize(QSize(8, 8));
+    userBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     userBtn->setCursor(Qt::PointingHandCursor);
     userBtn->setPopupMode(QToolButton::InstantPopup);
     auto *userMenu = new QMenu(userBtn);
@@ -404,21 +443,25 @@ void PlayerWindow::buildUi()
 
     tb->addSpacing(6);
 
-    // ---- Window controls: minimize / maximize-restore / close ----
-    const ThemeTokens &tk = ThemeManager::instance().tokens();
-    auto makeWinBtn = [&](icons::Glyph g, const QString &tip, const char *name) {
+    // ---- 窗口控制：最小化 / 最大化-还原 / 关闭 ----
+    auto makeWinBtn = [&](icons::Glyph g, const QString &tip, const char *name,
+                          const QColor &active) {
         auto *b = new QToolButton(topBar);
         b->setObjectName(QString::fromLatin1(name));
-        b->setIcon(QIcon(icons::glyph(g, tk.text2, 14)));
+        const ThemeTokens &t = ThemeManager::instance().tokens();
+        QIcon ic;
+        ic.addPixmap(icons::glyph(g, t.text2, 14), QIcon::Normal, QIcon::Off);
+        ic.addPixmap(icons::glyph(g, active, 14), QIcon::Active, QIcon::Off);
+        b->setIcon(ic);
         b->setIconSize(QSize(14, 14));
-        b->setFixedSize(44, 32);
+        b->setFixedSize(34, 30);
         b->setCursor(Qt::PointingHandCursor);
         b->setToolTip(tip);
         return b;
     };
-    auto *minBtn = makeWinBtn(icons::WinMin, tr("最小化"), "WinBtn");
-    auto *maxBtn = makeWinBtn(icons::WinMax, tr("最大化"), "WinBtn");
-    auto *closeBtn = makeWinBtn(icons::Close, tr("关闭"), "WinClose");
+    auto *minBtn = makeWinBtn(icons::WinMin, tr("最小化"), "WinBtn", ThemeManager::instance().tokens().text2);
+    auto *maxBtn = makeWinBtn(icons::WinMax, tr("最大化"), "WinBtn", ThemeManager::instance().tokens().text2);
+    auto *closeBtn = makeWinBtn(icons::Close, tr("关闭"), "WinClose", QColor(Qt::white));
     m_maxBtn = maxBtn;
 
     connect(minBtn, &QToolButton::clicked, this, &QWidget::showMinimized);
@@ -428,8 +471,14 @@ void PlayerWindow::buildUi()
                                                                           closeBtn]() {
         updateWindowButtons();
         const ThemeTokens &t = ThemeManager::instance().tokens();
-        minBtn->setIcon(QIcon(icons::glyph(icons::WinMin, t.text2, 14)));
-        closeBtn->setIcon(QIcon(icons::glyph(icons::Close, t.text2, 14)));
+        QIcon mi;
+        mi.addPixmap(icons::glyph(icons::WinMin, t.text2, 14), QIcon::Normal, QIcon::Off);
+        mi.addPixmap(icons::glyph(icons::WinMin, t.text2, 14), QIcon::Active, QIcon::Off);
+        minBtn->setIcon(mi);
+        QIcon ci;
+        ci.addPixmap(icons::glyph(icons::Close, t.text2, 14), QIcon::Normal, QIcon::Off);
+        ci.addPixmap(icons::glyph(icons::Close, QColor(Qt::white), 14), QIcon::Active, QIcon::Off);
+        closeBtn->setIcon(ci);
     });
 
     tb->addSpacing(4);
@@ -454,11 +503,7 @@ void PlayerWindow::buildUi()
     leftLay->setContentsMargins(0, 0, 0, 0);
     leftLay->setSpacing(0);
 
-    // 一级：扁平文字 + 底部下划线 Tab（只切顶层工作模式）
-    m_modeTabs = new ModeTabBar(leftCol);
-    connect(m_modeTabs, &ModeTabBar::currentModeChanged,
-            this, &PlayerWindow::setMode);
-    leftLay->addWidget(m_modeTabs);
+    // 一级模式 Tab 已上移到顶栏（方案二）；左栏专注做设备选源目录。
 
     // 回放查询条件（默认隐藏，进入回放模式显示）
     m_pbFilter = new QWidget(leftCol);
@@ -553,31 +598,44 @@ void PlayerWindow::buildUi()
     centerLay->addWidget(layoutBar);
     centerLay->addWidget(m_grid, 1);
 
-    // 画布工具条：全局抓图 / 批量采集样本 / 画布全屏（设计稿 3.1）
+    // 画布底栏：全局抓拍 / 全部关闭 / 画布全屏（按 HTML footer 样式）
     {
         auto *liveBottom = new QWidget(livePage);
         m_liveBottom = liveBottom;
         liveBottom->setObjectName(QStringLiteral("LayoutBar"));
-        liveBottom->setFixedHeight(40);
+        liveBottom->setFixedHeight(36);
         auto *lo = new QHBoxLayout(liveBottom);
         lo->setContentsMargins(12, 0, 12, 0);
-        lo->setSpacing(8);
+        lo->setSpacing(4);
 
-        auto mkAct = [&](icons::Glyph g, const QString &tip) {
+        auto mkFooter = [&](icons::Glyph g, const QString &text, const char *role) {
             auto *b = new QToolButton(liveBottom);
-            b->setObjectName(QStringLiteral("IconBtn"));
-            b->setIcon(QIcon(icons::glyph(g, ThemeManager::instance().tokens().text2, 16)));
-            b->setIconSize(QSize(16, 16));
-            b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            b->setObjectName(QStringLiteral("FooterBtn"));
+            b->setText(text);
+            b->setIconSize(QSize(14, 14));
+            b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             b->setCursor(Qt::PointingHandCursor);
-            b->setToolTip(tip);
+            const bool isClose = role && QLatin1String(role) == QLatin1String("close");
+            if (role) {
+                b->setProperty("role", QString::fromLatin1(role));
+            }
+            auto refresh = [b, g, isClose]() {
+                const ThemeTokens &t = ThemeManager::instance().tokens();
+                const QColor active = isClose ? QColor(Qt::white) : t.accent;
+                QIcon ic;
+                ic.addPixmap(icons::glyph(g, t.text2, 14), QIcon::Normal, QIcon::Off);
+                ic.addPixmap(icons::glyph(g, active, 14), QIcon::Active, QIcon::Off);
+                b->setIcon(ic);
+            };
+            refresh();
+            connect(&ThemeManager::instance(), &ThemeManager::themeChanged, b, refresh);
             lo->addWidget(b);
             return b;
         };
-        m_globalSnapBtn = mkAct(icons::Snapshot, tr("全局抓图"));
+        m_globalSnapBtn = mkFooter(icons::Snapshot, tr("全局抓拍"), nullptr);
         connect(m_globalSnapBtn, &QToolButton::clicked, this, &PlayerWindow::onGlobalSnapshot);
-        m_globalCaptureBtn = mkAct(icons::Queue, tr("批量采集样本"));
-        connect(m_globalCaptureBtn, &QToolButton::clicked, this, &PlayerWindow::onGlobalCapture);
+        m_globalCloseBtn = mkFooter(icons::Close, tr("全部关闭"), "close");
+        connect(m_globalCloseBtn, &QToolButton::clicked, this, &PlayerWindow::onCloseAll);
 
         lo->addStretch(1);
         auto *fullBtn = new QToolButton(liveBottom);
@@ -856,8 +914,9 @@ void PlayerWindow::buildUi()
     rootLay->addWidget(body, 1);
 
     // ---------------- Status feedback ----------------
-    // Transient messages live at the far right of the status bar; no overlay.
-    m_toast = new Toast(statusBar(), this);
+    // Transient messages float at the bottom-right corner of the window; there
+    // is no persistent status bar (it took up space along the bottom edge).
+    m_toast = new Toast(this, this);
 
     // ---------------- Wiring ----------------
     connect(m_tree, &DeviceTreeView::channelActivated, this, &PlayerWindow::onChannelActivated);
@@ -1102,8 +1161,12 @@ void PlayerWindow::updateWindowButtons()
         return;
     }
     const ThemeTokens &t = ThemeManager::instance().tokens();
-    m_maxBtn->setIcon(QIcon(icons::glyph(isMaximized() ? icons::WinRestore : icons::WinMax,
-                                         t.text2, 14)));
+    QIcon ic;
+    ic.addPixmap(icons::glyph(isMaximized() ? icons::WinRestore : icons::WinMax, t.text2, 14),
+                 QIcon::Normal, QIcon::Off);
+    ic.addPixmap(icons::glyph(isMaximized() ? icons::WinRestore : icons::WinMax, t.text2, 14),
+                 QIcon::Active, QIcon::Off);
+    m_maxBtn->setIcon(ic);
     m_maxBtn->setToolTip(isMaximized() ? tr("向下还原") : tr("最大化"));
 }
 
@@ -1115,6 +1178,9 @@ void PlayerWindow::resizeEvent(QResizeEvent *event)
                          height() - m_sizeGrip->height() - 2);
         m_sizeGrip->setVisible(!isMaximized());
         m_sizeGrip->raise();
+    }
+    if (m_toast) {
+        m_toast->reposition();
     }
 }
 
@@ -1743,18 +1809,24 @@ void PlayerWindow::onGlobalSnapshot()
     }
 }
 
-void PlayerWindow::onGlobalCapture()
+void PlayerWindow::onCloseAll()
 {
+    // 全部关闭：停止并清空当前视图里的所有通道（逐路通知平台 stopPlay）。
     if (m_mode == 1) {
-        toastInfo(tr("回放模式请在窗格顶部 AI 条采集样本"));
-        return;
+        if (m_pbRecordId > 0) {
+            m_api->stopPlayback(m_pbChannel, m_pbRecordId);
+        }
+        m_pbRecordId = 0;
+        m_pbPlaying = false;
+        if (m_pbTimer) m_pbTimer->stop();
+        if (m_pbGrid) m_pbGrid->closeAll();
+        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); m_pbPlayBtn->setText(tr("⏸ 暂停")); }
+        showPbEmptyState(tr("已关闭全部回放"), tr("重新选择通道后点击「检索录像」"));
+        toastInfo(tr("已关闭全部回放"));
+    } else {
+        m_grid->closeAll();
+        toastInfo(tr("已关闭全部预览通道"));
     }
-    VideoTile *t = m_grid->activeTile();
-    if (!t || !t->player()) {
-        toastInfo(tr("请先选择一路通道"));
-        return;
-    }
-    t->captureSample(QStringLiteral("manual"));
 }
 
 void PlayerWindow::openDirect(const QUrl &url)

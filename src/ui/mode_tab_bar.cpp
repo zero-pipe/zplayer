@@ -6,6 +6,7 @@
 #include <QFontMetrics>
 #include <QColor>
 #include "ui/theme.h"
+#include "ui/icons.h"
 
 namespace zp {
 namespace {
@@ -55,32 +56,44 @@ void ModeTabBar::paintEvent(QPaintEvent *)
 
     const ThemeTokens &tk = ThemeManager::instance().tokens();
     const bool dark = ThemeManager::instance().presetName() == QLatin1String("dark");
-    // 夜晚沿用一个亮一档的 hover 色；白天则向主题蓝靠拢。
-    const QColor activeText = dark ? QColor(0xE6, 0xED, 0xF3) : tk.text;
-    const QColor hoverText = dark ? QColor(0xC3, 0xCE, 0xDA) : tk.text2;
+    // 当前项用主题蓝（更贴近顶部全局导航）；其他项低调灰，hover 略提亮。
+    const QColor hoverText = dark ? QColor(0xC3, 0xCE, 0xDA) : tk.text;
 
     for (int i = 0; i < kTabCount; ++i) {
         const QRect r = tabRect(i);
         const bool active = (i == m_current);
         const bool hover = (i == m_hover) && !active;
 
-        // 一级 Tab 视觉更弱：普通文字，hover 略微提亮，不做按钮底色。
-        QColor col = active ? activeText : tk.text2;
+        QColor col = active ? tk.accent : tk.text2;
         if (hover) {
             col = hoverText;
         }
-        p.setPen(col);
+
+        // 图标 + 文字组合，整体在 Tab 内居中。
         QFont f = font();
         f.setPixelSize(13);
         f.setBold(active);
         p.setFont(f);
-        p.drawText(r, Qt::AlignCenter, tabText(i));
+        const QFontMetrics fm(f);
+        const QString txt = tabText(i);
+        const int iconSz = 16;
+        const int gap = 6;
+        const int total = iconSz + gap + fm.horizontalAdvance(txt);
+        const int x = r.left() + (r.width() - total) / 2;
+        const int cy = r.height() / 2;
 
-        // 底部高亮下划线：当前项用主题蓝，其他项几乎不可见的细线。
-        const QRect line(r.left() + r.width() / 4,
-                         height() - kUnderlineHeight,
-                         r.width() / 2, kUnderlineHeight);
-        p.fillRect(line, active ? tk.accent : QColor(tk.accent.red(), tk.accent.green(), tk.accent.blue(), 0));
+        const icons::Glyph g = (i == 0) ? icons::VideoCam : icons::Clock;
+        p.drawPixmap(x, cy - iconSz / 2, icons::glyph(g, col, iconSz));
+
+        p.setPen(col);
+        p.drawText(QRect(x + iconSz + gap, 0, fm.horizontalAdvance(txt) + 4, r.height()),
+                   Qt::AlignVCenter | Qt::AlignLeft, txt);
+
+        // 底部高亮下划线：当前项用主题蓝。
+        if (active) {
+            const QRect line(x, height() - kUnderlineHeight, total, kUnderlineHeight);
+            p.fillRect(line, tk.accent);
+        }
     }
 }
 

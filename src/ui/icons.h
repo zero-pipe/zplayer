@@ -60,7 +60,10 @@ enum Glyph {
     Copy,        // overlapping sheets: 复制
     Layers,      // stacked layers: 样本
     AiTrain,     // framed eye + sparkle: AI 图像识别训练
-    Tune         // three sliders: 设置（非齿轮）
+    Tune,        // three sliders: 设置（非齿轮）
+    Brain,       // brain + magnifier: AI 标注与训练（细线）
+    Clock,       // circle + hands: 录像回放
+    VideoCam     // video camera: 实时预览
 };
 QPixmap glyph(Glyph g, const QColor &color, int size = 18);
 
@@ -83,6 +86,9 @@ QPixmap aiTrainIcon(int size = 20);   // brain + magnifier + check: AI 训练
 QPixmap settingsIcon(int size = 20);  // gear + wrench: 设置
 QPixmap sunIcon(int size = 20);       // 白天
 QPixmap moonIcon(int size = 20);      // 夜晚
+
+// A small filled status dot (e.g. green "online" dot in the user pill).
+QPixmap dot(const QColor &color, int size = 8);
 
 } // namespace icons
 } // namespace zp

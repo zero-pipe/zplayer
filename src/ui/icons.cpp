@@ -95,6 +95,18 @@ QPixmap playPause(bool playing, const QColor &color, int size)
     return pm;
 }
 
+QPixmap dot(const QColor &color, int size)
+{
+    QPixmap pm(size, size);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(color);
+    p.drawEllipse(QRectF(0, 0, size, size));
+    return pm;
+}
+
 QIcon folder(bool online)
 {
     const ThemeTokens t = tokens();
@@ -560,6 +572,34 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
         path.addEllipse(QPointF(15, 6), 2, 2);
         path.addEllipse(QPointF(9, 12), 2, 2);
         path.addEllipse(QPointF(13, 18), 2, 2);
+        break;
+    case Brain:
+        // Two hemisphere lobes + centre split + a magnifier at lower-right.
+        path.moveTo(12, 3.6);
+        path.cubicTo(8.6, 3.6, 6.7, 6.0, 7.1, 9.0);
+        path.cubicTo(4.7, 9.5, 3.6, 11.9, 4.6, 13.9);
+        path.cubicTo(5.3, 15.4, 6.6, 16.0, 8.0, 15.9);
+        path.cubicTo(8.2, 17.9, 10.0, 18.9, 12, 18.3);
+        path.cubicTo(14.0, 18.9, 15.8, 17.9, 16.0, 15.9);
+        path.cubicTo(17.4, 16.0, 18.7, 15.4, 19.4, 13.9);
+        path.cubicTo(20.4, 11.9, 19.3, 9.5, 16.9, 9.0);
+        path.cubicTo(17.3, 6.0, 15.4, 3.6, 12, 3.6);
+        path.closeSubpath();
+        path.moveTo(12, 3.8);  path.lineTo(12, 18.1);
+        path.addEllipse(QPointF(15.3, 14.0), 2.8, 2.8);
+        path.moveTo(17.4, 16.1);  path.lineTo(19.6, 18.3);
+        break;
+    case Clock:
+        path.addEllipse(QPointF(12, 12), 7.6, 7.6);
+        path.moveTo(12, 7.4);  path.lineTo(12, 12);  path.lineTo(15.6, 14.1);
+        break;
+    case VideoCam:
+        path.addRoundedRect(QRectF(3, 7, 11.5, 10), 2, 2);
+        path.moveTo(14.5, 10.8);
+        path.lineTo(20.5, 7.6);
+        path.lineTo(20.5, 16.4);
+        path.lineTo(14.5, 13.2);
+        path.closeSubpath();
         break;
     }
     strokePath(p, path, color, w);

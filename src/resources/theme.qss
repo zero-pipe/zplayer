@@ -174,8 +174,9 @@ QLabel#PlaybackFilterLabel {
     color: %text2%;
     font-size: 13px;
 }
-/* 一级模式 Tab（实时预览 / 录像回放）由 ModeTabBar 自绘。 */
-QWidget#ModeTabBar { background: %bgPanel%; border-bottom: 1px solid %divider%; }
+/* 一级模式 Tab（实时预览 / 录像回放）由 ModeTabBar 自绘；现位于顶栏内。 */
+QWidget#ModeTabBar { background: transparent; border: none; }
+QFrame#TopDivider { background: %divider%; border: none; }
 QLabel#AppName { color: %text%; font-size: 15.5px; font-weight: 800; letter-spacing: 0.3px; }
 
 /* 回放空状态：说明当前状态与下一步操作。 */
@@ -249,7 +250,7 @@ QToolButton#IconBtn {
     color: %text2%;
     min-width: 34px; min-height: 34px;
 }
-QToolButton#IconBtn:hover { background: %bgInput%; color: %accent%; }
+QToolButton#IconBtn:hover { background: %accentSoft%; color: %accent%; }
 
 /* Title-bar entry into the AI annotation / training workbench: a quiet chip
    with a line icon so it reads as an action, not as body text. */
@@ -278,7 +279,8 @@ QToolButton#WinClose {
     border: none;
     border-radius: 8px;
 }
-QToolButton#WinClose:hover { background: rgba(229, 72, 77, 0.16); }
+QToolButton#WinClose:hover { background: %danger%; }
+QToolButton#WinClose:hover { color: #FFFFFF; }
 
 QToolButton#UserBtn {
     background: %bgInput%;
@@ -289,6 +291,18 @@ QToolButton#UserBtn {
 }
 QToolButton#UserBtn:hover { border-color: %accent%; }
 QToolButton#UserBtn::menu-indicator { image: none; }
+
+/* 画布底栏文字按钮：全局抓拍 / 全部关闭 */
+QToolButton#FooterBtn {
+    background: transparent;
+    border: none;
+    border-radius: 7px;
+    color: %text2%;
+    padding: 4px 8px;
+    font-size: 12px;
+}
+QToolButton#FooterBtn:hover { background: %bgHover%; color: %accent%; }
+QToolButton#FooterBtn[role="close"]:hover { background: %danger%; color: #FFFFFF; }
 
 QMenu {
     background: %bgElevated%;
@@ -848,17 +862,16 @@ QSlider::handle:horizontal:disabled { background: %border%; border-color: %muted
 
 QLabel#SpeedValue { color: %accent%; font-size: 12px; font-weight: 700; }
 
-/* ---------------- Status bar ---------------- */
+/* ---------------- Floating feedback pill ---------------- */
 
-QStatusBar {
+QLabel#StatusBarMessage {
     background: %bgPanel%;
-    border-top: 1px solid %borderStrong%;
+    border: 1px solid %borderStrong%;
+    border-radius: 8px;
     color: %muted%;
-    min-height: 28px;
-    max-height: 28px;
+    font-size: 12px;
+    padding: 6px 12px;
 }
-QStatusBar::item { border: none; }
-QLabel#StatusBarMessage { color: %muted%; font-size: 11px; padding: 0 6px; }
 QLabel#StatusBarMessage[kind="info"]    { color: %text2%; }
 QLabel#StatusBarMessage[kind="success"] { color: %success%; }
 QLabel#StatusBarMessage[kind="error"]   { color: %warning%; }

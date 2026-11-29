@@ -566,6 +566,20 @@ void VideoGrid::stopAll()
     }
 }
 
+void VideoGrid::closeAll()
+{
+    // Copy channels first: closeStream() mutates the tile list.
+    QVector<zp::ChannelRef> chans;
+    for (VideoTile *t : m_tiles) {
+        if (t && t->channel().isValid()) {
+            chans.append(t->channel());
+        }
+    }
+    for (const zp::ChannelRef &ch : chans) {
+        closeStream(ch);
+    }
+}
+
 void VideoGrid::updateEmptyState()
 {
     // 始终显示网格（空槽自带占位框）；整页 m_empty 不再使用。

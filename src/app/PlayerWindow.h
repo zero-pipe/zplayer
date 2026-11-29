@@ -94,7 +94,7 @@ private slots:
     void onError(const QString &scope, const QString &message);
     void onLayoutButtonClicked(int index);
     void onGlobalSnapshot();
-    void onGlobalCapture();
+    void onCloseAll();
     void onGroupChanged(int index);
 
     // 顶部三模式：0 实时预览 / 1 录像回放 / AI 打开训练窗口
@@ -166,8 +166,8 @@ private:
     QWidget *m_pbFilter = nullptr;         // 左侧回放查询条件（仅回放模式显示）
     QDateEdit *m_pbDate = nullptr;
     QLabel *m_treeCount = nullptr;          // 左栏资源目录在线通道数
-    QToolButton *m_globalSnapBtn = nullptr; // 画布工具条：全局抓图
-    QToolButton *m_globalCaptureBtn = nullptr; // 画布工具条：批量采集样本
+    QToolButton *m_globalSnapBtn = nullptr; // 画布工具条：全局抓拍
+    QToolButton *m_globalCloseBtn = nullptr; // 画布工具条：全部关闭
     QWidget *m_liveBottom = nullptr;        // 实时预览画布工具条
     QWidget *m_pbBar = nullptr;             // 回放画布工具条
 

@@ -37,6 +37,9 @@ public:
                     bool ptzCapable, const QUrl &url, bool livePreview = true);
     void closeStream(const zp::ChannelRef &ch);
     void stopAll();
+    // Close every channel tile, emitting streamClosed for each (so the platform
+    // stops each Play session). Used by the footer "全部关闭" action.
+    void closeAll();
 
     bool contains(const zp::ChannelRef &ch) const;
     int tileCount() const;
