@@ -304,6 +304,39 @@ QToolButton#FooterBtn {
 QToolButton#FooterBtn:hover { background: %bgHover%; color: %accent%; }
 QToolButton#FooterBtn[role="close"]:hover { background: %danger%; color: #FFFFFF; }
 
+/* 回放时间轴控制条（HTML 风格）：圆形播放键 · 等宽时间 · 倍速胶囊 */
+QToolButton#PlayRound {
+    background: %accent%;
+    border: none;
+    border-radius: 15px;
+}
+QToolButton#PlayRound:hover { background: %accent2%; }
+QToolButton#PlayRound:pressed { background: %accent2%; }
+QLabel#TimeDisplay {
+    color: %text%;
+    font-family: %monoFamily%;
+    font-size: 13px;
+    font-weight: 600;
+}
+QComboBox#SpeedPill {
+    background: %bgInput%;
+    border: 1px solid %border%;
+    border-radius: 7px;
+    color: %text2%;
+    padding: 3px 8px;
+    min-height: 20px;
+    font-size: 12px;
+}
+QComboBox#SpeedPill:hover { border-color: %accent%; }
+QComboBox#SpeedPill::drop-down { border: none; width: 16px; }
+QComboBox#SpeedPill QAbstractItemView {
+    background: %bgElevated%;
+    border: 1px solid %border%;
+    color: %text%;
+    selection-background-color: %accentSoft2%;
+    outline: none;
+}
+
 QMenu {
     background: %bgElevated%;
     border: 1px solid %border%;

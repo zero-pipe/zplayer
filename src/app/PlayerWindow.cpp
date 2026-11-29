@@ -638,17 +638,9 @@ void PlayerWindow::buildUi()
         connect(m_globalCloseBtn, &QToolButton::clicked, this, &PlayerWindow::onCloseAll);
 
         lo->addStretch(1);
-        auto *fullBtn = new QToolButton(liveBottom);
-        fullBtn->setObjectName(QStringLiteral("IconBtn"));
-        fullBtn->setIcon(QIcon(icons::glyph(icons::Expand, ThemeManager::instance().tokens().text2, 16)));
-        fullBtn->setIconSize(QSize(16, 16));
-        fullBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        fullBtn->setToolTip(tr("画布全屏"));
-        fullBtn->setCursor(Qt::PointingHandCursor);
-        connect(fullBtn, &QToolButton::clicked, this, [this]() {
-            if (m_active.isValid()) onMaximizeRequested(m_active);
-        });
-        lo->addWidget(fullBtn);
+        // 状态提示文字固定在底栏右端（原「画布全屏」按钮腾出的位置）。
+        m_liveStatusLabel = new QLabel(liveBottom);
+        lo->addWidget(m_liveStatusLabel);
         centerLay->addWidget(liveBottom);
     }
 
@@ -689,18 +681,8 @@ void PlayerWindow::buildUi()
         });
         pbl->addWidget(oneBtn);
         pbl->addStretch(1);
-        auto *pbFullBtn = new QToolButton(pbBar);
-        pbFullBtn->setObjectName(QStringLiteral("IconBtn"));
-        pbFullBtn->setIcon(QIcon(icons::glyph(icons::Expand,
-                                             ThemeManager::instance().tokens().text2, 16)));
-        pbFullBtn->setIconSize(QSize(16, 16));
-        pbFullBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        pbFullBtn->setToolTip(tr("画布全屏"));
-        pbFullBtn->setCursor(Qt::PointingHandCursor);
-        connect(pbFullBtn, &QToolButton::clicked, this, [this]() {
-            if (m_pbRef.isValid()) onMaximizeRequested(m_pbRef);
-        });
-        pbl->addWidget(pbFullBtn);
+        m_pbStatusLabel = new QLabel(pbBar);
+        pbl->addWidget(m_pbStatusLabel);
         pl->addWidget(pbBar);
 
         m_pbGrid = new VideoGrid(pbPage);
@@ -719,15 +701,15 @@ void PlayerWindow::buildUi()
         auto *cl = new QHBoxLayout(ctrl);
         cl->setContentsMargins(14, 0, 14, 0);
         cl->setSpacing(8);
-        auto mkBtn = [&](const QString &t) {
-            auto *b = new QToolButton(ctrl);
-            b->setObjectName(QStringLiteral("IconBtn"));
-            b->setText(t);
-            b->setCursor(Qt::PointingHandCursor);
-            cl->addWidget(b);
-            return b;
-        };
-        auto *prevBtn = mkBtn(tr("⏮ 上一段"));
+        // 控制条（按 HTML 回放样式）：上一段 · 圆形播放键 · 时间 · 倍速
+        auto *prevBtn = new QToolButton(ctrl);
+        prevBtn->setObjectName(QStringLiteral("FooterBtn"));
+        prevBtn->setText(tr("上一段"));
+        prevBtn->setIcon(QIcon(icons::glyph(icons::FastSkip,
+                                            ThemeManager::instance().tokens().text2, 14)));
+        prevBtn->setIconSize(QSize(14, 14));
+        prevBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        prevBtn->setCursor(Qt::PointingHandCursor);
         connect(prevBtn, &QToolButton::clicked, this, [this]() {
             // 从当前时刻往前找：靠近段首时跳上一段末尾，否则回到本段开头。
             int idx = -1;
@@ -741,15 +723,25 @@ void PlayerWindow::buildUi()
                 seekPlayback(m_pbSegs.at(0).startMs);
             }
         });
-        m_pbPlayBtn = mkBtn(tr("⏸ 暂停"));
+        cl->addWidget(prevBtn);
+
+        m_pbPlayBtn = new QToolButton(ctrl);
+        m_pbPlayBtn->setObjectName(QStringLiteral("PlayRound"));
         m_pbPlayBtn->setCheckable(true);
+        m_pbPlayBtn->setCursor(Qt::PointingHandCursor);
+        m_pbPlayBtn->setFixedSize(30, 30);
+        m_pbPlayBtn->setIconSize(QSize(16, 16));
         connect(m_pbPlayBtn, &QToolButton::clicked, this, &PlayerWindow::onPbPlayPause);
-        cl->addStretch(1);
+        connect(m_pbPlayBtn, &QToolButton::toggled, this, &PlayerWindow::refreshPbPlayIcon);
+        cl->addWidget(m_pbPlayBtn);
+
         m_pbTimeLabel = new QLabel(QStringLiteral("---- --:--:--"), ctrl);
         m_pbTimeLabel->setObjectName(QStringLiteral("TimeDisplay"));
         cl->addWidget(m_pbTimeLabel);
         cl->addStretch(1);
+
         auto *speed = new QComboBox(ctrl);
+        speed->setObjectName(QStringLiteral("SpeedPill"));
         speed->addItems({QStringLiteral("0.5x"), QStringLiteral("1.0x"),
                          QStringLiteral("2.0x"), QStringLiteral("4.0x"),
                          QStringLiteral("8.0x")});
@@ -770,6 +762,7 @@ void PlayerWindow::buildUi()
                                Qt::UserRole);
         }
         cl->addWidget(speed);
+        refreshPbPlayIcon();
         tlLay->addWidget(ctrl);
         m_pbTimeline = new PlaybackTimeline(tlBox);
         connect(m_pbTimeline, &PlaybackTimeline::seekRequested,
@@ -914,9 +907,11 @@ void PlayerWindow::buildUi()
     rootLay->addWidget(body, 1);
 
     // ---------------- Status feedback ----------------
-    // Transient messages float at the bottom-right corner of the window; there
-    // is no persistent status bar (it took up space along the bottom edge).
-    m_toast = new Toast(this, this);
+    // Transient messages are written into the right end of each canvas footer
+    // bar (no floating overlay, so nothing covers the tiles or their borders).
+    m_toast = new Toast(this);
+    m_toast->addTarget(m_liveStatusLabel);
+    m_toast->addTarget(m_pbStatusLabel);
 
     // ---------------- Wiring ----------------
     connect(m_tree, &DeviceTreeView::channelActivated, this, &PlayerWindow::onChannelActivated);
@@ -1179,9 +1174,6 @@ void PlayerWindow::resizeEvent(QResizeEvent *event)
         m_sizeGrip->setVisible(!isMaximized());
         m_sizeGrip->raise();
     }
-    if (m_toast) {
-        m_toast->reposition();
-    }
 }
 
 bool PlayerWindow::eventFilter(QObject *watched, QEvent *event)
@@ -1427,7 +1419,7 @@ void PlayerWindow::setMode(int mode)
         if (m_pbGrid) m_pbGrid->stopAll();
         m_pbRecordId = 0;
         if (m_pbTimeline) m_pbTimeline->setActiveSegment(0);
-        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); m_pbPlayBtn->setText(tr("⏸ 暂停")); }
+        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); }
     } else {
         // 进入回放：优先用当前选中的实时通道作为回放对象
         if (m_active.isValid() && !m_active.channelId.endsWith(QStringLiteral("@playback"))) {
@@ -1656,7 +1648,7 @@ void PlayerWindow::seekPlayback(qint64 absMs, bool fromTimeline)
     m_pbStallTicks = 0;
     m_pbStallNotified = false;
     if (m_pbTimer) m_pbTimer->stop();
-    if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); m_pbPlayBtn->setText(tr("⏸ 暂停")); }
+    if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); }
     m_api->startPlayback(m_pbChannel, seg->recordId, target);
 }
 
@@ -1680,7 +1672,7 @@ void PlayerWindow::onPlaybackStarted(const ChannelRef &ch, qlonglong recordId,
     m_pbLastRealPos = -1.0;
     m_pbStallTicks = 0;
     m_pbStallNotified = false;
-    if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); m_pbPlayBtn->setText(tr("⏸ 暂停")); }
+    if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); }
     if (m_pbTimer) m_pbTimer->start(500);
 
     m_pbRef = m_pbChannel;
@@ -1705,6 +1697,17 @@ void PlayerWindow::onPlaybackStarted(const ChannelRef &ch, qlonglong recordId,
     }
 }
 
+void PlayerWindow::refreshPbPlayIcon()
+{
+    if (!m_pbPlayBtn) {
+        return;
+    }
+    const bool paused = m_pbPlayBtn->isChecked();
+    // playing == !paused: pause bars while playing, a play triangle when paused.
+    m_pbPlayBtn->setIcon(QIcon(icons::playPause(!paused, QColor(Qt::white), 16)));
+    m_pbPlayBtn->setToolTip(paused ? tr("继续") : tr("暂停"));
+}
+
 void PlayerWindow::onPbPlayPause()
 {
     VideoTile *tile = m_pbGrid ? m_pbGrid->activeTile() : nullptr;
@@ -1720,12 +1723,12 @@ void PlayerWindow::onPbPlayPause()
         m_pbLastRealPos = -1.0;
         m_pbStallTicks = 0;
         if (m_pbTimer) m_pbTimer->start(500);
-        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); m_pbPlayBtn->setText(tr("⏸ 暂停")); }
+        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); }
     } else {
         player->pause();
         m_pbPlaying = false;
         if (m_pbTimer) m_pbTimer->stop();
-        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(true); m_pbPlayBtn->setText(tr("▶ 继续")); }
+        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(true); }
         const double pos = player->position();
         if (pos >= 0.0 && m_pbTimeline) {
             m_pbTimeline->setPosition(m_pbSegStart + qint64(pos * 1000.0));
@@ -1751,7 +1754,7 @@ void PlayerWindow::onPbTick()
     if (player->state() == MediaState::Paused && m_pbPlaying) {
         m_pbPlaying = false;
         if (m_pbTimer) m_pbTimer->stop();
-        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(true); m_pbPlayBtn->setText(tr("▶ 继续")); }
+        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(true); }
     }
     const qint64 pos = m_pbSegStart + qint64(posSec * 1000.0);
     if (m_pbTimeline) m_pbTimeline->setPosition(pos);
@@ -1820,7 +1823,7 @@ void PlayerWindow::onCloseAll()
         m_pbPlaying = false;
         if (m_pbTimer) m_pbTimer->stop();
         if (m_pbGrid) m_pbGrid->closeAll();
-        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); m_pbPlayBtn->setText(tr("⏸ 暂停")); }
+        if (m_pbPlayBtn) { m_pbPlayBtn->setChecked(false); }
         showPbEmptyState(tr("已关闭全部回放"), tr("重新选择通道后点击「检索录像」"));
         toastInfo(tr("已关闭全部回放"));
     } else {

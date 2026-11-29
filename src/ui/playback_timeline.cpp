@@ -1,6 +1,7 @@
 #include "ui/playback_timeline.h"
 
 #include <QPainter>
+#include <QPainterPath>
 #include <QMouseEvent>
 #include <QDateTime>
 #include <QToolTip>
@@ -15,7 +16,7 @@ PlaybackTimeline::PlaybackTimeline(QWidget *parent)
     setMouseTracking(true);
     setCursor(Qt::PointingHandCursor);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    setFixedHeight(58);
+    setFixedHeight(44);
 
     // Custom-painted: the global stylesheet cannot restyle this widget, so
     // repaint explicitly when the theme preset changes.
@@ -125,62 +126,70 @@ void PlaybackTimeline::paintEvent(QPaintEvent *)
 
     const int W = width();
     const int H = height();
-
     const ThemeTokens &tk = ThemeManager::instance().tokens();
 
-    // 背景：浅色模式使用亮色面板，夜晚模式沿用深色轨道底色。
+    // 背景：与面板同色，轨道是一条独立的圆角胶囊。
     p.fillRect(rect(), tk.timelineBg);
 
-    // 小时刻度 + 标签
+    const int padX = 8;
+    const int trackTop = 6;
+    const int trackBot = H - 6;
+    const QRectF track(padX, trackTop, qMax(1, W - 2 * padX), trackBot - trackTop);
+    const qreal radius = 7;
+
+    const qint64 span = qMax<qint64>(1, m_dayEnd - m_dayStart);
+    auto msToXp = [&](qint64 ms) {
+        double r = double(ms - m_dayStart) / double(span);
+        r = qBound(0.0, r, 1.0);
+        return int(track.left() + r * track.width());
+    };
+
+    p.setPen(Qt::NoPen);
+    p.setBrush(tk.timelineTrack);
+    p.drawRoundedRect(track, radius, radius);
+
+    // 录像片段：统一蓝色（不再区分常规/告警）；当前播放段加深以示高亮。
+    p.save();
+    QPainterPath clip;
+    clip.addRoundedRect(track, radius, radius);
+    p.setClipPath(clip);
+    for (const RecordingSegment &s : m_segs) {
+        const qint64 a = qMax(s.startMs, m_dayStart);
+        const qint64 b = qMin(s.endMs, m_dayEnd);
+        if (b <= a) continue;
+        const int x1 = msToXp(a);
+        int x2 = msToXp(b);
+        if (x2 <= x1) x2 = x1 + 1;
+        const bool active = s.recordId != 0 && s.recordId == m_activeRecordId;
+        QColor c = active ? tk.accent : tk.timelineClip;
+        c.setAlpha(active ? 235 : 150);
+        p.setBrush(c);
+        p.drawRect(QRectF(x1, track.top(), x2 - x1, track.height()));
+    }
+    p.restore();
+
+    // 小时刻度标签：叠放在轨道底部。
     QFont f = p.font();
     f.setPixelSize(10);
     p.setFont(f);
     p.setPen(tk.timelineTick);
     const qint64 hourMs = 3600LL * 1000;
     for (qint64 t = m_dayStart; t <= m_dayEnd; t += hourMs) {
-        const int x = msToX(t);
-        p.drawLine(x, 18, x, H - 10);
+        int x = msToXp(t) + 2;
+        x = qBound(int(track.left()) + 2, x, int(track.right()) - 38);
         const int hh = int((t - m_dayStart) / hourMs);
         const QString label = QStringLiteral("%1:00").arg(hh, 2, 10, QLatin1Char('0'));
-        p.drawText(QRect(x + 2, 0, 40, 16), Qt::AlignLeft | Qt::AlignVCenter, label);
+        p.drawText(QRect(x, int(track.bottom()) - 15, 36, 13),
+                   Qt::AlignLeft | Qt::AlignVCenter, label);
     }
 
-    // 轨道凹槽：同样按主题取色，浅色下不再是整块黑底。
-    const int trackTop = 22;
-    const int trackBot = H - 12;
-    p.fillRect(QRect(0, trackTop, W, trackBot - trackTop), tk.timelineTrack);
-
-    // 录像片段：当前播放段用高亮描边 + 实心填充，其余保持主题蓝。
-    p.setPen(Qt::NoPen);
-    for (const RecordingSegment &s : m_segs) {
-        qint64 a = qMax(s.startMs, m_dayStart);
-        qint64 b = qMin(s.endMs, m_dayEnd);
-        if (b <= a) continue;
-        int x1 = msToX(a);
-        int x2 = msToX(b);
-        if (x2 <= x1) x2 = x1 + 1;
-        QRectF segRect(x1, trackTop, x2 - x1, trackBot - trackTop);
-        const bool active = s.recordId != 0 && s.recordId == m_activeRecordId;
-        QColor c = active ? tk.accent : tk.timelineClip;
-        c.setAlpha(active ? 230 : 200);
-        p.setBrush(c);
-        p.drawRoundedRect(segRect, 2, 2);
-        if (active) {
-            p.setPen(QPen(tk.accent2, 2));
-            p.drawRoundedRect(segRect.adjusted(1, 1, -1, -1), 2, 2);
-            p.setPen(Qt::NoPen);
-        }
-    }
-
-    // 播放头：高对比红指针，两种主题下都醒目。
-    const int px = msToX(m_pos);
+    // 播放头：红色竖线 + 顶部圆点（HTML 风格）。
+    const int px = msToXp(m_pos);
     p.setPen(QPen(tk.timelinePlayhead, 2));
-    p.drawLine(px, trackTop - 4, px, trackBot + 2);
-    QPolygon tri;
-    tri << QPoint(px - 6, trackTop - 8) << QPoint(px + 6, trackTop - 8) << QPoint(px, trackTop);
+    p.drawLine(px, int(track.top()), px, int(track.bottom()));
     p.setBrush(tk.timelinePlayhead);
     p.setPen(Qt::NoPen);
-    p.drawPolygon(tri);
+    p.drawEllipse(QPointF(px, track.top() + 5), 3.5, 3.5);
 }
 
 void PlaybackTimeline::mousePressEvent(QMouseEvent *event)

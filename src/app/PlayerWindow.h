@@ -131,6 +131,7 @@ private:
     const zp::RecordingSegment *pbSegmentFor(qint64 absMs) const;
     void showPbEmptyState(const QString &title, const QString &hint);
     void snapshotActiveTile();
+    void refreshPbPlayIcon();
 
     // Frameless custom title bar helpers.
     void toggleMaximize();
@@ -144,6 +145,8 @@ private:
     VideoGrid *m_grid = nullptr;
     PtzPanel *m_ptz = nullptr;
     Toast *m_toast = nullptr;
+    QLabel *m_liveStatusLabel = nullptr;   // 预览底栏右端的状态提示文字
+    QLabel *m_pbStatusLabel = nullptr;     // 回放工具栏右端的状态提示文字
     QWidget *m_liveRight = nullptr;       // live-mode right dock (header + PTZ), no samples
     DockStripButton *m_dockReopen = nullptr;  // slim strip shown while the dock is collapsed
     QSplitter *m_bodySplitter = nullptr;  // tree | grid | right dock | reopen strip

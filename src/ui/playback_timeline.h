@@ -22,8 +22,8 @@ public:
     // 目标时刻落在哪个片段内；不在任何片段内时返回最近的片段下标。
     int segmentIndexAt(qint64 ms) const;
     QString segmentTip(qint64 ms) const;
-    QSize sizeHint() const override { return QSize(400, 72); }
-    QSize minimumSizeHint() const override { return QSize(120, 72); }
+    QSize sizeHint() const override { return QSize(400, 44); }
+    QSize minimumSizeHint() const override { return QSize(120, 44); }
 
 signals:
     void seekRequested(qint64 absMs);
