@@ -26,6 +26,13 @@ struct AnalysisBox {
     QString label;          // display label, already localized by the analyzer
     float score = 0.f;      // confidence 0..1
     int trackId = -1;       // stable id from the tracker, -1 = untracked
+
+    // ---- 标注审计（只有「难样本数据集」用到，检测/叠加链路保持默认值）----
+    // AI 的判断在采样时固化下来，人工改类别只改 classId，aiClassId 不动，
+    // 于是「AI 判人、人工改成狗」这类修正可以统计、可以回退。
+    int boxId = -1;         // 样本内稳定编号（采样时分配，用于 diff 删除）
+    int aiClassId = -2;     // AI 原始类别；-2 = 人工新增（无 AI 来源）
+    float aiScore = -1.f;   // AI 原始置信度
 };
 
 struct AnalysisResult {

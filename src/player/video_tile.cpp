@@ -630,6 +630,14 @@ void VideoTile::captureSample(const QString &reason)
     const QString path = ds.newFramePath(name);
     const bool ok = m_player->grabSnapshot(path);
     if (ok) {
+        // 采样即固化 AI 的判断：boxId 稳定编号，aiClassId/aiScore 记录模型
+        // 当时的结论，后续人工改类别不会覆盖这两个字段（审计用）。
+        for (int i = 0; i < boxes.size(); ++i) {
+            AnalysisBox &b = boxes[i];
+            b.boxId = i + 1;
+            b.aiClassId = b.classId;
+            b.aiScore = b.score;
+        }
         ds.add(path, name, m_capturePts, reason, boxes);
     }
     emit sampleCaptured(m_channel, ok);

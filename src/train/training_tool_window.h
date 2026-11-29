@@ -63,6 +63,7 @@ private:
     void showPage(int index);
     void refreshQc();
     void rebuildClassButtons();
+    void applyLanguage();     // 切换显示语言后刷新类别按钮/队列/检视器/质检
     void openClassManager();
     void exportDataset();
     void startTraining();
@@ -84,6 +85,7 @@ private:
     QLabel *m_navQueueBadge = nullptr;
     QLabel *m_navQcBadge = nullptr;
     QLabel *m_navFootVal = nullptr;
+    QPushButton *m_langBtn = nullptr;     // 中文 / EN 显示语言切换
     QStackedWidget *m_stack = nullptr;
     int m_page = 0;
 
@@ -101,15 +103,19 @@ private:
     QLabel *m_annoIndex = nullptr;
     QLabel *m_boxCount = nullptr;
     QListWidget *m_boxList = nullptr;
+    QLabel *m_boxDeletedInfo = nullptr;   // 已删除的 AI 框数量（可一键恢复）
+    QPushButton *m_restoreDeletedBtn = nullptr;
     QButtonGroup *m_classGroup = nullptr;
     QGridLayout *m_classGrid = nullptr;   // rebuilt when the class table changes
     bool m_syncingInspector = false;
+    qint64 m_openEpochMs = 0;             // 当前样本打开时刻，保存时算审核耗时
 
     // QC page
     QLabel *m_kpiTotal = nullptr;
     QLabel *m_kpiDone = nullptr;
     QLabel *m_kpiTodo = nullptr;
     QLabel *m_kpiBoxes = nullptr;
+    QLabel *m_kpiFixed = nullptr;     // 发生过人工修正的样本数
     QLabel *m_qcBadge = nullptr;
     QVector<QProgressBar *> m_distBars;
     QVector<QLabel *> m_distVals;

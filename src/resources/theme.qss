@@ -1187,6 +1187,37 @@ QLabel#NavFootVal {
     font-size: 11px;
     font-weight: 600;
 }
+/* 左栏底部：类别显示语言切换（中文 / EN）。 */
+QPushButton#LangToggle {
+    background: transparent;
+    border: 1px solid %border%;
+    border-radius: 7px;
+    color: %text2%;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    text-align: left;
+}
+QPushButton#LangToggle:hover { border-color: %accent%; color: %accent%; }
+/* 类别管理：两列表格（显示名 / 模型名），避免中英混排在同一行。 */
+QTreeWidget#ClassTree {
+    background: %bgPanel%;
+    border: 1px solid %border%;
+    border-radius: 8px;
+    color: %text%;
+    font-size: 12px;
+}
+QTreeWidget#ClassTree QHeaderView::section {
+    background: %bgInput%;
+    color: %text2%;
+    border: none;
+    border-bottom: 1px solid %border%;
+    padding: 6px 8px;
+    font-weight: 600;
+    font-size: 11px;
+}
+QTreeWidget#ClassTree::item { padding: 5px 6px; }
+QTreeWidget#ClassTree::item:selected { background: %accentSoft%; color: %accent%; }
 
 QFrame#PanelCard {
     background: %bgPanel%;

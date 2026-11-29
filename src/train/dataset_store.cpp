@@ -1,7 +1,6 @@
 #include "train/dataset_store.h"
 
 #include <QDateTime>
-#include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -12,14 +11,37 @@
 #include <QJsonObject>
 #include <QSet>
 #include <QSettings>
+#include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QVariant>
 
 #include <algorithm>
 
 namespace zp {
 
 namespace {
+
+const char *kConn = "zp_dataset";
+const char *kLangKey = "ai/uiLang";
+
+QSqlDatabase db()
+{
+    return QSqlDatabase::database(QString::fromLatin1(kConn), false);
+}
+
+// Built-in classes keep their COCO ids so samples captured before the class
+// table existed (0=人, 2=车, 16=狗) keep their meaning.
+QVector<ClassDef> defaultClasses()
+{
+    return {
+        {0, QStringLiteral("person"), QString::fromUtf8("人")},
+        {2, QStringLiteral("car"), QString::fromUtf8("车")},
+        {16, QStringLiteral("dog"), QString::fromUtf8("狗")},
+    };
+}
 
 QJsonObject boxToJson(const AnalysisBox &b)
 {
@@ -31,6 +53,13 @@ QJsonObject boxToJson(const AnalysisBox &b)
     o.insert(QStringLiteral("y"), b.rect.y());
     o.insert(QStringLiteral("w"), b.rect.width());
     o.insert(QStringLiteral("h"), b.rect.height());
+    if (b.boxId >= 0) {
+        o.insert(QStringLiteral("boxId"), b.boxId);
+    }
+    if (b.aiClassId != -2) {
+        o.insert(QStringLiteral("aiCls"), b.aiClassId);
+        o.insert(QStringLiteral("aiScore"), double(b.aiScore));
+    }
     return o;
 }
 
@@ -44,18 +73,15 @@ AnalysisBox boxFromJson(const QJsonObject &o)
                     o.value(QStringLiteral("y")).toDouble(),
                     o.value(QStringLiteral("w")).toDouble(),
                     o.value(QStringLiteral("h")).toDouble());
+    b.boxId = o.value(QStringLiteral("boxId")).toInt(-1);
+    b.aiClassId = o.value(QStringLiteral("aiCls")).toInt(-2);
+    b.aiScore = float(o.value(QStringLiteral("aiScore")).toDouble(-1.0));
     return b;
 }
 
-// Built-in classes keep their COCO ids so samples captured before the class
-// table existed (0=人, 2=车, 16=狗) keep their meaning.
-QVector<ClassDef> defaultClasses()
+QString nowIso()
 {
-    return {
-        {0, QStringLiteral("person"), QString::fromUtf8("人")},
-        {2, QStringLiteral("car"), QString::fromUtf8("车")},
-        {16, QStringLiteral("dog"), QString::fromUtf8("狗")},
-    };
+    return QDateTime::currentDateTime().toString(Qt::ISODate);
 }
 
 } // namespace
@@ -82,6 +108,10 @@ DatasetStore::DatasetStore()
         }
     }
     ensureDirs();
+    if (openDb()) {
+        ensureSchema();
+        migrateFromJsonl();
+    }
     refreshCount();
 }
 
@@ -93,63 +123,509 @@ void DatasetStore::setRoot(const QString &root)
     m_root = root;
     QSettings().setValue(QStringLiteral("ai/datasetRoot"), root);
     ensureDirs();
+    if (openDb()) {
+        ensureSchema();
+        migrateFromJsonl();
+    }
     refreshCount();
 }
 
 QString DatasetStore::framesDir() const { return QDir(m_root).filePath(QStringLiteral("frames")); }
 QString DatasetStore::labelsDir() const { return QDir(m_root).filePath(QStringLiteral("labels")); }
-QString DatasetStore::manifestPath() const { return QDir(m_root).filePath(QStringLiteral("manifest.jsonl")); }
-QString DatasetStore::classesPath() const { return QDir(m_root).filePath(QStringLiteral("classes.json")); }
+QString DatasetStore::dbPath() const { return QDir(m_root).filePath(QStringLiteral("dataset.db")); }
+QString DatasetStore::manifestPath_legacy() const { return QDir(m_root).filePath(QStringLiteral("manifest.jsonl")); }
+
+DisplayLang DatasetStore::uiLang()
+{
+    const QString v = QSettings().value(QString::fromLatin1(kLangKey), QStringLiteral("zh")).toString();
+    return v.compare(QLatin1String("en"), Qt::CaseInsensitive) == 0 ? DisplayLang::En
+                                                                     : DisplayLang::Zh;
+}
+
+void DatasetStore::setUiLang(DisplayLang lang)
+{
+    QSettings().setValue(QString::fromLatin1(kLangKey),
+                         lang == DisplayLang::En ? QStringLiteral("en") : QStringLiteral("zh"));
+}
+
+QString DatasetStore::displayName(const ClassDef &c) const
+{
+    if (uiLang() == DisplayLang::En) {
+        return c.name.isEmpty() ? c.zh : c.name;
+    }
+    return c.zh.isEmpty() ? c.name : c.zh;
+}
+
+bool DatasetStore::openDb() const
+{
+    if (QSqlDatabase::contains(QString::fromLatin1(kConn))) {
+        QSqlDatabase old = QSqlDatabase::database(QString::fromLatin1(kConn), false);
+        if (old.isOpen()) {
+            const QString name = old.databaseName();
+            old.close();
+            if (QFileInfo(name).absoluteFilePath() == QFileInfo(dbPath()).absoluteFilePath()) {
+                old.open();
+                return old.isOpen();
+            }
+        }
+        QSqlDatabase::removeDatabase(QString::fromLatin1(kConn));
+    }
+    QSqlDatabase d = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
+                                               QString::fromLatin1(kConn));
+    d.setDatabaseName(dbPath());
+    if (!d.open()) {
+        qWarning().noquote() << "[dataset] 无法打开数据库:" << d.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+void DatasetStore::ensureSchema() const
+{
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return;
+    }
+    QSqlQuery q(d);
+    q.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS samples("
+        "  id TEXT PRIMARY KEY,"
+        "  ord INTEGER NOT NULL DEFAULT 0,"
+        "  frame TEXT NOT NULL,"
+        "  channel TEXT NOT NULL DEFAULT '',"
+        "  reason TEXT NOT NULL DEFAULT '',"
+        "  pts REAL NOT NULL DEFAULT -1,"
+        "  done INTEGER NOT NULL DEFAULT 0,"
+        "  reviewed_at TEXT NOT NULL DEFAULT '',"
+        "  review_ms INTEGER NOT NULL DEFAULT -1)"));
+    q.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS boxes("
+        "  rid INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  sample_id TEXT NOT NULL,"
+        "  box_id INTEGER NOT NULL DEFAULT -1,"
+        "  cls INTEGER NOT NULL DEFAULT -1,"
+        "  ai_cls INTEGER NOT NULL DEFAULT -2,"
+        "  ai_score REAL NOT NULL DEFAULT -1,"
+        "  score REAL NOT NULL DEFAULT 0,"
+        "  label TEXT NOT NULL DEFAULT '',"
+        "  x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,"
+        "  deleted INTEGER NOT NULL DEFAULT 0)"));
+    q.exec(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_boxes_sample ON boxes(sample_id)"));
+    q.exec(QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS classes("
+        "  id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', zh TEXT NOT NULL DEFAULT '')"));
+
+    QSqlQuery n(d);
+    n.exec(QStringLiteral("SELECT COUNT(*) FROM classes"));
+    if (n.next() && n.value(0).toInt() == 0) {
+        // 优先迁移旧的 classes.json，否则写内置类别。
+        QFile f(QDir(m_root).filePath(QStringLiteral("classes.json")));
+        bool migrated = false;
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
+            for (const QJsonValue &v : arr) {
+                const QJsonObject o = v.toObject();
+                QSqlQuery ins(d);
+                ins.prepare(QStringLiteral(
+                    "INSERT OR IGNORE INTO classes(id,name,zh) VALUES(?,?,?)"));
+                ins.addBindValue(o.value(QStringLiteral("id")).toInt(-1));
+                ins.addBindValue(o.value(QStringLiteral("name")).toString());
+                ins.addBindValue(o.value(QStringLiteral("zh")).toString());
+                ins.exec();
+                migrated = true;
+            }
+        }
+        if (!migrated) {
+            for (const ClassDef &c : defaultClasses()) {
+                QSqlQuery ins(d);
+                ins.prepare(QStringLiteral(
+                    "INSERT OR IGNORE INTO classes(id,name,zh) VALUES(?,?,?)"));
+                ins.addBindValue(c.id);
+                ins.addBindValue(c.name);
+                ins.addBindValue(c.zh);
+                ins.exec();
+            }
+        }
+    }
+}
+
+void DatasetStore::migrateFromJsonl() const
+{
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return;
+    }
+    QSqlQuery n(d);
+    n.exec(QStringLiteral("SELECT COUNT(*) FROM samples"));
+    if (n.next() && n.value(0).toInt() > 0) {
+        return;   // 已有数据，不重复迁移
+    }
+    QFile f(manifestPath_legacy());
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        return;
+    }
+    d.transaction();
+    int ord = 0;
+    QTextStream ts(&f);
+    ts.setCodec("UTF-8");
+    while (!ts.atEnd()) {
+        const QString line = ts.readLine().trimmed();
+        if (line.isEmpty()) {
+            continue;
+        }
+        const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
+        SampleRecord rec;
+        rec.id = o.value(QStringLiteral("id")).toString();
+        rec.framePath = o.value(QStringLiteral("frame")).toString();
+        rec.channel = o.value(QStringLiteral("channel")).toString();
+        rec.reason = o.value(QStringLiteral("reason")).toString();
+        rec.pts = o.value(QStringLiteral("pts")).toDouble();
+        rec.done = o.value(QStringLiteral("done")).toBool();
+        const QJsonArray arr = o.value(QStringLiteral("boxes")).toArray();
+        for (const QJsonValue &v : arr) {
+            rec.boxes.append(boxFromJson(v.toObject()));
+        }
+        QSqlQuery s(d);
+        s.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO samples(id,ord,frame,channel,reason,pts,done)"
+            " VALUES(?,?,?,?,?,?,?)"));
+        s.addBindValue(rec.id);
+        s.addBindValue(ord++);
+        s.addBindValue(rec.framePath);
+        s.addBindValue(rec.channel);
+        s.addBindValue(rec.reason);
+        s.addBindValue(rec.pts);
+        s.addBindValue(rec.done ? 1 : 0);
+        s.exec();
+        for (const AnalysisBox &b : rec.boxes) {
+            QSqlQuery bi(d);
+            bi.prepare(QStringLiteral(
+                "INSERT INTO boxes(sample_id,box_id,cls,ai_cls,ai_score,score,label,"
+                "x,y,w,h,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)"));
+            bi.addBindValue(rec.id);
+            bi.addBindValue(b.boxId);
+            bi.addBindValue(b.classId);
+            bi.addBindValue(b.aiClassId);
+            bi.addBindValue(double(b.aiScore));
+            bi.addBindValue(double(b.score));
+            bi.addBindValue(b.label);
+            bi.addBindValue(b.rect.x());
+            bi.addBindValue(b.rect.y());
+            bi.addBindValue(b.rect.width());
+            bi.addBindValue(b.rect.height());
+            bi.exec();
+        }
+    }
+    d.commit();
+    qInfo().noquote() << "[dataset] 已从 manifest.jsonl 迁移样本到 dataset.db";
+}
+
+int DatasetStore::count() const { return m_count; }
+
+void DatasetStore::refreshCount()
+{
+    m_count = 0;
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return;
+    }
+    QSqlQuery q(d);
+    q.exec(QStringLiteral("SELECT COUNT(*) FROM samples"));
+    if (q.next()) {
+        m_count = q.value(0).toInt();
+    }
+}
+
+QString DatasetStore::sanitize(const QString &s) const
+{
+    QString out = s.isEmpty() ? QStringLiteral("cam") : s;
+    for (int i = 0; i < out.size(); ++i) {
+        const QChar c = out.at(i);
+        if (!c.isLetterOrNumber() && c != QLatin1Char('-') && c != QLatin1Char('_')) {
+            out[i] = QLatin1Char('_');
+        }
+    }
+    return out;
+}
+
+QString DatasetStore::newFramePath(const QString &channel) const
+{
+    ensureDirs();
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    const QString q = QStringLiteral("%1_%2.jpg").arg(sanitize(channel), stamp);
+    return QDir(framesDir()).filePath(q);
+}
+
+void DatasetStore::ensureDirs() const
+{
+    QDir().mkpath(framesDir());
+    QDir().mkpath(labelsDir());
+}
+
+bool DatasetStore::isCorrected(const AnalysisBox &b)
+{
+    return b.aiClassId >= 0 && b.classId != b.aiClassId;
+}
+
+SampleRecord DatasetStore::add(const QString &framePath, const QString &channel, double pts,
+                               const QString &reason, const QVector<AnalysisBox> &boxes)
+{
+    ensureDirs();
+    SampleRecord rec;
+    rec.id = QFileInfo(framePath).completeBaseName();
+    rec.framePath = framePath;
+    rec.labelPath = QDir(labelsDir()).filePath(rec.id + QStringLiteral(".txt"));
+    rec.channel = channel;
+    rec.reason = reason;
+    rec.pts = pts;
+    rec.done = false;
+    rec.boxes = boxes;
+
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return rec;
+    }
+    QSqlQuery maxOrd(d);
+    maxOrd.exec(QStringLiteral("SELECT COALESCE(MAX(ord)+1, 0) FROM samples"));
+    const int ord = maxOrd.next() ? maxOrd.value(0).toInt() : 0;
+    QSqlQuery s(d);
+    s.prepare(QStringLiteral(
+        "INSERT OR REPLACE INTO samples(id,ord,frame,channel,reason,pts,done)"
+        " VALUES(?,?,?,?,?,?,0)"));
+    s.addBindValue(rec.id);
+    s.addBindValue(ord);
+    s.addBindValue(rec.framePath);
+    s.addBindValue(rec.channel);
+    s.addBindValue(rec.reason);
+    s.addBindValue(rec.pts);
+    s.exec();
+    for (const AnalysisBox &b : boxes) {
+        QSqlQuery bi(d);
+        bi.prepare(QStringLiteral(
+            "INSERT INTO boxes(sample_id,box_id,cls,ai_cls,ai_score,score,label,"
+            "x,y,w,h,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,0)"));
+        bi.addBindValue(rec.id);
+        bi.addBindValue(b.boxId);
+        bi.addBindValue(b.classId);
+        bi.addBindValue(b.aiClassId);
+        bi.addBindValue(double(b.aiScore));
+        bi.addBindValue(double(b.score));
+        bi.addBindValue(b.label);
+        bi.addBindValue(b.rect.x());
+        bi.addBindValue(b.rect.y());
+        bi.addBindValue(b.rect.width());
+        bi.addBindValue(b.rect.height());
+        bi.exec();
+    }
+    ++m_count;
+    return rec;
+}
+
+namespace {
+void insertBoxes(const QSqlDatabase &d, const QString &sampleId,
+                 const QVector<AnalysisBox> &boxes, bool deleted)
+{
+    for (const AnalysisBox &b : boxes) {
+        QSqlQuery bi(d);
+        bi.prepare(QStringLiteral(
+            "INSERT INTO boxes(sample_id,box_id,cls,ai_cls,ai_score,score,label,"
+            "x,y,w,h,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"));
+        bi.addBindValue(sampleId);
+        bi.addBindValue(b.boxId);
+        bi.addBindValue(b.classId);
+        bi.addBindValue(b.aiClassId);
+        bi.addBindValue(double(b.aiScore));
+        bi.addBindValue(double(b.score));
+        bi.addBindValue(b.label);
+        bi.addBindValue(b.rect.x());
+        bi.addBindValue(b.rect.y());
+        bi.addBindValue(b.rect.width());
+        bi.addBindValue(b.rect.height());
+        bi.addBindValue(deleted ? 1 : 0);
+        bi.exec();
+    }
+}
+
+void loadBoxes(const QSqlDatabase &d, SampleRecord &rec)
+{
+    QSqlQuery q(d);
+    q.prepare(QStringLiteral(
+        "SELECT box_id,cls,ai_cls,ai_score,score,label,x,y,w,h,deleted"
+        " FROM boxes WHERE sample_id=? ORDER BY rid"));
+    q.addBindValue(rec.id);
+    q.exec();
+    while (q.next()) {
+        AnalysisBox b;
+        b.boxId = q.value(0).toInt();
+        b.classId = q.value(1).toInt();
+        b.aiClassId = q.value(2).toInt();
+        b.aiScore = float(q.value(3).toDouble());
+        b.score = float(q.value(4).toDouble());
+        b.label = q.value(5).toString();
+        b.rect = QRectF(q.value(6).toDouble(), q.value(7).toDouble(),
+                        q.value(8).toDouble(), q.value(9).toDouble());
+        if (q.value(10).toInt() != 0) {
+            rec.deletedBoxes.append(b);
+        } else {
+            rec.boxes.append(b);
+        }
+    }
+}
+} // namespace
+
+QVector<SampleRecord> DatasetStore::load() const
+{
+    QVector<SampleRecord> out;
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return out;
+    }
+    QSqlQuery q(d);
+    q.exec(QStringLiteral(
+        "SELECT id,frame,channel,reason,pts,done,reviewed_at,review_ms"
+        " FROM samples ORDER BY ord"));
+    while (q.next()) {
+        SampleRecord rec;
+        rec.id = q.value(0).toString();
+        rec.framePath = q.value(1).toString();
+        rec.channel = q.value(2).toString();
+        rec.reason = q.value(3).toString();
+        rec.pts = q.value(4).toDouble();
+        rec.done = q.value(5).toInt() != 0;
+        rec.reviewedAt = q.value(6).toString();
+        rec.reviewMs = q.value(7).toInt();
+        rec.labelPath = QDir(labelsDir()).filePath(rec.id + QStringLiteral(".txt"));
+        loadBoxes(d, rec);
+        out.append(rec);
+    }
+    return out;
+}
+
+bool DatasetStore::updateRecord(const SampleRecord &rec) const
+{
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return false;
+    }
+    d.transaction();
+    QSqlQuery up(d);
+    up.prepare(QStringLiteral(
+        "UPDATE samples SET frame=?,channel=?,reason=?,pts=?,done=?,reviewed_at=?,review_ms=?"
+        " WHERE id=?"));
+    up.addBindValue(rec.framePath);
+    up.addBindValue(rec.channel);
+    up.addBindValue(rec.reason);
+    up.addBindValue(rec.pts);
+    up.addBindValue(rec.done ? 1 : 0);
+    up.addBindValue(rec.reviewedAt);
+    up.addBindValue(rec.reviewMs);
+    up.addBindValue(rec.id);
+    up.exec();
+    if (up.numRowsAffected() == 0) {
+        QSqlQuery maxOrd(d);
+        maxOrd.exec(QStringLiteral("SELECT COALESCE(MAX(ord)+1, 0) FROM samples"));
+        const int ord = maxOrd.next() ? maxOrd.value(0).toInt() : 0;
+        QSqlQuery ins(d);
+        ins.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO samples(id,ord,frame,channel,reason,pts,done,"
+            "reviewed_at,review_ms) VALUES(?,?,?,?,?,?,?,?,?)"));
+        ins.addBindValue(rec.id);
+        ins.addBindValue(ord);
+        ins.addBindValue(rec.framePath);
+        ins.addBindValue(rec.channel);
+        ins.addBindValue(rec.reason);
+        ins.addBindValue(rec.pts);
+        ins.addBindValue(rec.done ? 1 : 0);
+        ins.addBindValue(rec.reviewedAt);
+        ins.addBindValue(rec.reviewMs);
+        ins.exec();
+    }
+    QSqlQuery del(d);
+    del.prepare(QStringLiteral("DELETE FROM boxes WHERE sample_id=?"));
+    del.addBindValue(rec.id);
+    del.exec();
+    insertBoxes(d, rec.id, rec.boxes, false);
+    insertBoxes(d, rec.id, rec.deletedBoxes, true);
+    return d.commit();
+}
+
+void DatasetStore::rewrite(const QVector<SampleRecord> &records) const
+{
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return;
+    }
+    d.transaction();
+    QSqlQuery(d).exec(QStringLiteral("DELETE FROM boxes"));
+    QSqlQuery(d).exec(QStringLiteral("DELETE FROM samples"));
+    int ord = 0;
+    for (const SampleRecord &rec : records) {
+        QSqlQuery ins(d);
+        ins.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO samples(id,ord,frame,channel,reason,pts,done,"
+            "reviewed_at,review_ms) VALUES(?,?,?,?,?,?,?,?,?)"));
+        ins.addBindValue(rec.id);
+        ins.addBindValue(ord++);
+        ins.addBindValue(rec.framePath);
+        ins.addBindValue(rec.channel);
+        ins.addBindValue(rec.reason);
+        ins.addBindValue(rec.pts);
+        ins.addBindValue(rec.done ? 1 : 0);
+        ins.addBindValue(rec.reviewedAt);
+        ins.addBindValue(rec.reviewMs);
+        ins.exec();
+        insertBoxes(d, rec.id, rec.boxes, false);
+        insertBoxes(d, rec.id, rec.deletedBoxes, true);
+    }
+    d.commit();
+    m_count = records.size();
+}
 
 QVector<ClassDef> DatasetStore::classes() const
 {
-    QFile f(classesPath());
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    QVector<ClassDef> out;
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
         return defaultClasses();
     }
-    const QJsonArray arr = QJsonDocument::fromJson(f.readAll()).array();
-    QVector<ClassDef> out;
-    for (const QJsonValue &v : arr) {
-        const QJsonObject o = v.toObject();
+    QSqlQuery q(d);
+    q.exec(QStringLiteral("SELECT id,name,zh FROM classes ORDER BY id"));
+    while (q.next()) {
         ClassDef c;
-        c.id = o.value(QStringLiteral("id")).toInt(-1);
-        c.name = o.value(QStringLiteral("name")).toString();
-        c.zh = o.value(QStringLiteral("zh")).toString();
+        c.id = q.value(0).toInt();
+        c.name = q.value(1).toString();
+        c.zh = q.value(2).toString();
         if (c.id >= 0 && (!c.name.isEmpty() || !c.zh.isEmpty())) {
             out.append(c);
         }
     }
-    if (out.isEmpty()) {
-        return defaultClasses();
-    }
-    std::sort(out.begin(), out.end(), [](const ClassDef &a, const ClassDef &b) {
-        return a.id < b.id;
-    });
-    return out;
+    return out.isEmpty() ? defaultClasses() : out;
 }
 
 void DatasetStore::setClasses(const QVector<ClassDef> &classes)
 {
-    ensureDirs();
-    QJsonArray arr;
+    QSqlDatabase d = db();
+    if (!d.isOpen()) {
+        return;
+    }
+    d.transaction();
+    QSqlQuery(d).exec(QStringLiteral("DELETE FROM classes"));
     for (const ClassDef &c : classes) {
-        QJsonObject o;
-        o.insert(QStringLiteral("id"), c.id);
-        o.insert(QStringLiteral("name"), c.name);
-        o.insert(QStringLiteral("zh"), c.zh);
-        arr.append(o);
+        QSqlQuery ins(d);
+        ins.prepare(QStringLiteral("INSERT INTO classes(id,name,zh) VALUES(?,?,?)"));
+        ins.addBindValue(c.id);
+        ins.addBindValue(c.name);
+        ins.addBindValue(c.zh);
+        ins.exec();
     }
-    QFile f(classesPath());
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
-    }
+    d.commit();
 }
 
 QString DatasetStore::className(int id) const
 {
     for (const ClassDef &c : classes()) {
         if (c.id == id) {
-            return c.zh.isEmpty() ? c.name : c.zh;
+            return displayName(c);
         }
     }
     return id >= 0 ? QString::number(id) : QString();
@@ -202,130 +678,6 @@ int DatasetStore::addClass(const QString &name, const QString &zh, QString *erro
     cls.append(c);
     setClasses(cls);
     return c.id;
-}
-
-void DatasetStore::ensureDirs() const
-{
-    QDir().mkpath(framesDir());
-    QDir().mkpath(labelsDir());
-}
-
-QString DatasetStore::sanitize(const QString &s) const
-{
-    QString out = s.isEmpty() ? QStringLiteral("cam") : s;
-    for (int i = 0; i < out.size(); ++i) {
-        const QChar c = out.at(i);
-        if (!c.isLetterOrNumber() && c != QLatin1Char('-') && c != QLatin1Char('_')) {
-            out[i] = QLatin1Char('_');
-        }
-    }
-    return out;
-}
-
-QString DatasetStore::newFramePath(const QString &channel) const
-{
-    ensureDirs();
-    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"));
-    const QString q = QStringLiteral("%1_%2.jpg").arg(sanitize(channel), stamp);
-    return QDir(framesDir()).filePath(q);
-}
-
-SampleRecord DatasetStore::add(const QString &framePath, const QString &channel, double pts,
-                               const QString &reason, const QVector<AnalysisBox> &boxes)
-{
-    ensureDirs();
-    SampleRecord rec;
-    rec.id = QFileInfo(framePath).completeBaseName();
-    rec.framePath = framePath;
-    rec.labelPath = QDir(labelsDir()).filePath(rec.id + QStringLiteral(".txt"));
-    rec.channel = channel;
-    rec.reason = reason;
-    rec.pts = pts;
-    rec.done = false;
-    rec.boxes = boxes;
-
-    QJsonObject o;
-    o.insert(QStringLiteral("id"), rec.id);
-    o.insert(QStringLiteral("frame"), rec.framePath);
-    o.insert(QStringLiteral("channel"), rec.channel);
-    o.insert(QStringLiteral("reason"), rec.reason);
-    o.insert(QStringLiteral("pts"), rec.pts);
-    o.insert(QStringLiteral("done"), rec.done);
-    QJsonArray arr;
-    for (const AnalysisBox &b : boxes) {
-        arr.append(boxToJson(b));
-    }
-    o.insert(QStringLiteral("boxes"), arr);
-
-    QFile f(manifestPath());
-    if (f.open(QIODevice::Append | QIODevice::Text)) {
-        QTextStream ts(&f);
-        ts.setCodec("UTF-8");
-        ts << QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)) << '\n';
-        f.close();
-        ++m_count;
-    }
-    return rec;
-}
-
-QVector<SampleRecord> DatasetStore::load() const
-{
-    QVector<SampleRecord> out;
-    QFile f(manifestPath());
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return out;
-    }
-    QTextStream ts(&f);
-    ts.setCodec("UTF-8");
-    while (!ts.atEnd()) {
-        const QString line = ts.readLine().trimmed();
-        if (line.isEmpty()) {
-            continue;
-        }
-        const QJsonObject o = QJsonDocument::fromJson(line.toUtf8()).object();
-        SampleRecord rec;
-        rec.id = o.value(QStringLiteral("id")).toString();
-        rec.framePath = o.value(QStringLiteral("frame")).toString();
-        rec.labelPath = QDir(labelsDir()).filePath(rec.id + QStringLiteral(".txt"));
-        rec.channel = o.value(QStringLiteral("channel")).toString();
-        rec.reason = o.value(QStringLiteral("reason")).toString();
-        rec.pts = o.value(QStringLiteral("pts")).toDouble();
-        rec.done = o.value(QStringLiteral("done")).toBool();
-        const QJsonArray arr = o.value(QStringLiteral("boxes")).toArray();
-        for (const QJsonValue &v : arr) {
-            rec.boxes.append(boxFromJson(v.toObject()));
-        }
-        out.append(rec);
-    }
-    return out;
-}
-
-void DatasetStore::rewrite(const QVector<SampleRecord> &records) const
-{
-    ensureDirs();
-    QFile f(manifestPath());
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-        return;
-    }
-    QTextStream ts(&f);
-    ts.setCodec("UTF-8");
-    for (const SampleRecord &rec : records) {
-        QJsonObject o;
-        o.insert(QStringLiteral("id"), rec.id);
-        o.insert(QStringLiteral("frame"), rec.framePath);
-        o.insert(QStringLiteral("channel"), rec.channel);
-        o.insert(QStringLiteral("reason"), rec.reason);
-        o.insert(QStringLiteral("pts"), rec.pts);
-        o.insert(QStringLiteral("done"), rec.done);
-        QJsonArray arr;
-        for (const AnalysisBox &b : rec.boxes) {
-            arr.append(boxToJson(b));
-        }
-        o.insert(QStringLiteral("boxes"), arr);
-        ts << QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)) << '\n';
-    }
-    f.close();
-    m_count = records.size();
 }
 
 bool DatasetStore::saveLabels(const SampleRecord &rec, const QVector<AnalysisBox> &boxes) const
@@ -487,23 +839,6 @@ bool DatasetStore::exportYolo(const QString &outDir, double valRatio, QString *e
     return true;
 }
 
-int DatasetStore::count() const { return m_count; }
-
-void DatasetStore::refreshCount()
-{
-    m_count = 0;
-    QFile f(manifestPath());
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return;
-    }
-    QTextStream ts(&f);
-    while (!ts.atEnd()) {
-        if (!ts.readLine().trimmed().isEmpty()) {
-            ++m_count;
-        }
-    }
-}
-
 void DatasetStore::clear()
 {
     QDir fd(framesDir());
@@ -514,7 +849,13 @@ void DatasetStore::clear()
     for (const QString &file : ld.entryList(QDir::Files)) {
         ld.remove(file);
     }
-    QFile::remove(manifestPath());
+    QSqlDatabase d = db();
+    if (d.isOpen()) {
+        d.transaction();
+        QSqlQuery(d).exec(QStringLiteral("DELETE FROM boxes"));
+        QSqlQuery(d).exec(QStringLiteral("DELETE FROM samples"));
+        d.commit();
+    }
     m_count = 0;
 }
 

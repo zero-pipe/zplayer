@@ -30,7 +30,11 @@
 #include <QStackedWidget>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QSet>
+#include <QTimer>
 #include <QTableWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -187,6 +191,33 @@ QStringList splitCommand(const QString &cmd)
     return out;
 }
 
+// 采样原因编码 -> 界面文字，避免队列里直接冒出生英文码（"manual"）。
+QString reasonText(const QString &reason)
+{
+    const bool en = DatasetStore::uiLang() == DisplayLang::En;
+    if (reason == QLatin1String("low_conf")) {
+        return en ? QStringLiteral("low-conf") : QStringLiteral("低置信");
+    }
+    if (reason.isEmpty() || reason == QLatin1String("manual")) {
+        return en ? QStringLiteral("manual") : QStringLiteral("人工");
+    }
+    return reason;
+}
+
+// 样本是否发生过人工修正（改类别或删掉过 AI 框）——用于队列徽章与质检统计。
+bool recordCorrected(const zp::SampleRecord &r)
+{
+    if (!r.deletedBoxes.isEmpty()) {
+        return true;
+    }
+    for (const zp::AnalysisBox &b : r.boxes) {
+        if (zp::DatasetStore::isCorrected(b)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 TrainingToolWindow::TrainingToolWindow(QWidget *parent)
@@ -259,6 +290,16 @@ void TrainingToolWindow::buildUi()
     }
 
     showPage(0);
+
+    // Dev hook: ZP_TRAIN_SAVE=1 saves the currently open record after a short
+    // delay，用于无头验证「标注 -> SQLite」写库链路（与 ZP_TEST_BRANCH 同类）。
+    if (qEnvironmentVariableIsSet("ZP_TRAIN_SAVE")) {
+        QTimer::singleShot(2600, this, [this]() {
+            if (m_page == 1 && m_current >= 0) {
+                saveCurrent();
+            }
+        });
+    }
 }
 
 QWidget *TrainingToolWindow::buildNav()
@@ -320,6 +361,21 @@ QWidget *TrainingToolWindow::buildNav()
         v->addWidget(b);
     }
     v->addStretch(1);
+
+    // 显示语言切换：数据集始终双语存储，界面只显示一种（默认中文）。
+    m_langBtn = new QPushButton(m_nav);
+    m_langBtn->setObjectName(QStringLiteral("LangToggle"));
+    m_langBtn->setCursor(Qt::PointingHandCursor);
+    m_langBtn->setToolTip(tr("类别名称的显示语言（模型名不受影响）"));
+    m_langBtn->setText(DatasetStore::uiLang() == DisplayLang::En
+                           ? QStringLiteral("EN") : QStringLiteral("中文"));
+    connect(m_langBtn, &QPushButton::clicked, this, [this]() {
+        const bool toEn = DatasetStore::uiLang() != DisplayLang::En;
+        DatasetStore::setUiLang(toEn ? DisplayLang::En : DisplayLang::Zh);
+        m_langBtn->setText(toEn ? QStringLiteral("EN") : QStringLiteral("中文"));
+        applyLanguage();
+    });
+    v->addWidget(m_langBtn);
 
     // Device / backend footer.
     auto *foot = new QFrame(m_nav);
@@ -512,7 +568,8 @@ void TrainingToolWindow::reloadQueue()
 
         auto *c2 = new QTableWidgetItem();
         c2->setData(kRoleChipKind, QStringLiteral("warn"));
-        c2->setData(kRoleChipText, r.reason.isEmpty() ? tr("manual") : r.reason);
+        c2->setData(kRoleChipText, reasonText(r.reason.isEmpty() ? QStringLiteral("manual")
+                                                                  : r.reason));
         if (r.done) {
             c2->setData(kRoleChipKind, QStringLiteral("muted"));
         }
@@ -536,8 +593,12 @@ void TrainingToolWindow::reloadQueue()
         m_queue->setItem(i, 3, c3);
 
         auto *c4 = new QTableWidgetItem();
-        c4->setData(kRoleChipKind, r.done ? QStringLiteral("info") : QStringLiteral("warn"));
-        c4->setData(kRoleChipText, r.done ? tr("已标注") : tr("待处理"));
+        const bool corrected = recordCorrected(r);
+        c4->setData(kRoleChipKind, corrected ? QStringLiteral("info")
+                                             : (r.done ? QStringLiteral("info")
+                                                       : QStringLiteral("warn")));
+        c4->setData(kRoleChipText, corrected ? tr("已修正")
+                                             : (r.done ? tr("已标注") : tr("待处理")));
         m_queue->setItem(i, 4, c4);
 
         // 行内操作改成真正的按钮，不再用「进入标注 →」这样的文字链。
@@ -617,6 +678,17 @@ QWidget *TrainingToolWindow::buildAnnotatePage()
     m_boxList->setObjectName(QStringLiteral("BoxList"));
     iv->addWidget(m_boxList, 1);
 
+    // 被人工删除的 AI 框仍留在数据里（审计用），这里给出数量与一键恢复。
+    m_boxDeletedInfo = new QLabel(inspector);
+    m_boxDeletedInfo->setObjectName(QStringLiteral("PageSub"));
+    m_boxDeletedInfo->setVisible(false);
+    iv->addWidget(m_boxDeletedInfo);
+    m_restoreDeletedBtn = new QPushButton(tr("恢复删除的 AI 框"), inspector);
+    m_restoreDeletedBtn->setObjectName(QStringLiteral("LinkBtn"));
+    m_restoreDeletedBtn->setCursor(Qt::PointingHandCursor);
+    m_restoreDeletedBtn->setVisible(false);
+    iv->addWidget(m_restoreDeletedBtn);
+
     iv->addWidget(fieldLabel(tr("类别选择器"), inspector));
     auto *clsHead = new QHBoxLayout();
     clsHead->setSpacing(6);
@@ -654,7 +726,12 @@ QWidget *TrainingToolWindow::buildAnnotatePage()
     save->setCursor(Qt::PointingHandCursor);
     fh->addWidget(prev);
     fh->addWidget(next);
-    fh->addWidget(subLabel(tr("拖动移动 · 双击空白加框 · Del 删除"), foot));
+    // 快捷键收进「?」提示，避免常驻说明文字占地方。
+    auto *helpBtn = new QPushButton(QStringLiteral("?"), foot);
+    helpBtn->setObjectName(QStringLiteral("GhostBtn"));
+    helpBtn->setFixedSize(28, 28);
+    helpBtn->setToolTip(tr("拖动移动 · 双击空白加框 · Del 删除 · A/D 切换样本 · 1-9 选类别"));
+    fh->addWidget(helpBtn);
     fh->addStretch(1);
     fh->addWidget(save);
     v->addWidget(foot);
@@ -671,6 +748,22 @@ QWidget *TrainingToolWindow::buildAnnotatePage()
     });
     connect(save, &QPushButton::clicked, this, &TrainingToolWindow::saveCurrent);
     connect(addBox, &QPushButton::clicked, this, [this]() { m_canvas->addBoxCentered(); });
+    connect(m_restoreDeletedBtn, &QPushButton::clicked, this, [this]() {
+        if (m_current < 0 || m_current >= m_records.size()) {
+            return;
+        }
+        SampleRecord &r = m_records[m_current];
+        if (r.deletedBoxes.isEmpty()) {
+            return;
+        }
+        QVector<AnalysisBox> boxes = m_canvas->boxes();
+        for (const AnalysisBox &b : r.deletedBoxes) {
+            boxes.append(b);
+        }
+        r.deletedBoxes.clear();
+        m_canvas->setBoxes(boxes);
+        refreshInspector();
+    });
 
     connect(m_canvas, &AnnotationCanvas::boxesChanged, this,
             &TrainingToolWindow::refreshInspector);
@@ -715,7 +808,7 @@ void TrainingToolWindow::rebuildClassButtons()
     for (const ClassDef &c : cls) {
         auto *b = new QToolButton(host);
         b->setObjectName(QStringLiteral("ClassBtn"));
-        const QString label = c.zh.isEmpty() ? c.name : c.zh;
+        const QString label = DatasetStore::instance().displayName(c);
         b->setText(QStringLiteral("%1   [%2]").arg(label).arg(i + 1));
         b->setProperty("classId", c.id);
         b->setProperty("classLabel", label);
@@ -736,31 +829,53 @@ void TrainingToolWindow::rebuildClassButtons()
     }
 }
 
+void TrainingToolWindow::applyLanguage()
+{
+    // m_records 不重新加载：避免把当前样本未保存的画布改动冲掉。
+    rebuildClassButtons();
+    reloadQueue();
+    if (m_current >= 0 && m_current < m_records.size() && m_annoReason) {
+        const SampleRecord &r = m_records[m_current];
+        uikit::setChip(m_annoReason, reasonText(r.reason),
+                       r.reason == QLatin1String("low_conf") ? ChipWarn : ChipMuted);
+    }
+    refreshInspector();
+    refreshQc();
+}
+
 void TrainingToolWindow::openClassManager()
 {
     QDialog dlg(this);
     dlg.setWindowTitle(tr("管理类别"));
-    dlg.setMinimumWidth(460);
+    dlg.setMinimumWidth(500);
     auto *v = new QVBoxLayout(&dlg);
     v->setContentsMargins(16, 14, 16, 14);
     v->setSpacing(8);
-    auto *hint = new QLabel(tr("类别会写进导出数据集与训练出的模型。中文名用于界面与检测框显示。"), &dlg);
+    auto *hint = new QLabel(tr("类别会写进训练数据。界面只显示一种语言；模型名用于导出，可留空自动生成。"),
+                            &dlg);
     hint->setObjectName(QStringLiteral("VsHint"));
     hint->setWordWrap(true);
     v->addWidget(hint);
 
-    auto *list = new QListWidget(&dlg);
-    list->setObjectName(QStringLiteral("BoxList"));
-    list->setMinimumHeight(150);
-    v->addWidget(list, 1);
+    // 两列分开展示中文名/模型名，避免同一行里中英字体混排。
+    auto *tree = new QTreeWidget(&dlg);
+    tree->setObjectName(QStringLiteral("ClassTree"));
+    tree->setColumnCount(2);
+    tree->setHeaderLabels({tr("显示名"), tr("模型名（导出用）")});
+    tree->setRootIsDecorated(false);
+    tree->setMinimumHeight(160);
+    tree->header()->setStretchLastSection(true);
+    tree->setColumnWidth(0, 180);
+    v->addWidget(tree, 1);
 
-    auto refresh = [list]() {
-        list->clear();
+    const bool en = DatasetStore::uiLang() == DisplayLang::En;
+    auto refresh = [tree, en]() {
+        tree->clear();
         for (const ClassDef &c : DatasetStore::instance().classes()) {
-            const QString display = c.zh.isEmpty() ? c.name : c.zh;
-            auto *it = new QListWidgetItem(
-                QStringLiteral("%1   ·   %2").arg(display, c.name), list);
-            it->setData(Qt::UserRole, c.id);
+            const QString primary = en ? c.name : (c.zh.isEmpty() ? c.name : c.zh);
+            const QString secondary = en ? c.zh : c.name;
+            auto *it = new QTreeWidgetItem(tree, {primary, secondary});
+            it->setData(0, Qt::UserRole, c.id);
         }
     };
     refresh();
@@ -771,16 +886,16 @@ void TrainingToolWindow::openClassManager()
 
     auto *inputRow = new QHBoxLayout();
     inputRow->setSpacing(6);
-    auto *nameEdit = new QLineEdit(&dlg);
-    nameEdit->setObjectName(QStringLiteral("ParamBox"));
-    nameEdit->setPlaceholderText(tr("英文名，如 helmet"));
     auto *zhEdit = new QLineEdit(&dlg);
     zhEdit->setObjectName(QStringLiteral("ParamBox"));
-    zhEdit->setPlaceholderText(tr("中文名，如 安全帽"));
+    zhEdit->setPlaceholderText(tr("类别名称，如 安全帽"));
+    auto *nameEdit = new QLineEdit(&dlg);
+    nameEdit->setObjectName(QStringLiteral("ParamBox"));
+    nameEdit->setPlaceholderText(tr("英文名，可留空"));
     auto *addBtn = new QPushButton(tr("添加"), &dlg);
     addBtn->setObjectName(QStringLiteral("PrimaryButton"));
-    inputRow->addWidget(nameEdit, 1);
     inputRow->addWidget(zhEdit, 1);
+    inputRow->addWidget(nameEdit, 1);
     inputRow->addWidget(addBtn);
     v->addLayout(inputRow);
 
@@ -795,25 +910,44 @@ void TrainingToolWindow::openClassManager()
     v->addLayout(bottom);
 
     connect(addBtn, &QPushButton::clicked, &dlg, [&]() {
+        const QString primary = zhEdit->text().trimmed();
+        const QString english = nameEdit->text().trimmed();
+        bool primaryAscii = !primary.isEmpty();
+        for (const QChar ch : primary) {
+            if (ch.unicode() > 0x7F) {
+                primaryAscii = false;
+                break;
+            }
+        }
+        // 全英文输入可只填第一栏；中文输入时第二栏（模型名）可留空自动生成。
+        QString name = english;
+        QString zh;
+        if (primaryAscii) {
+            if (name.isEmpty()) {
+                name = primary;
+            } else {
+                zh = primary;
+            }
+        } else {
+            zh = primary;
+        }
         QString e;
-        const QString zh = zhEdit->text().trimmed();
-        const QString name = nameEdit->text().trimmed();
         if (DatasetStore::instance().addClass(name, zh, &e) < 0) {
             err->setText(e);
             return;
         }
         err->clear();
-        nameEdit->clear();
         zhEdit->clear();
+        nameEdit->clear();
         refresh();
     });
     connect(delBtn, &QPushButton::clicked, &dlg, [&]() {
-        QListWidgetItem *it = list->currentItem();
+        QTreeWidgetItem *it = tree->currentItem();
         if (!it) {
             err->setText(tr("先选中要删除的类别"));
             return;
         }
-        const int id = it->data(Qt::UserRole).toInt();
+        const int id = it->data(0, Qt::UserRole).toInt();
         for (const SampleRecord &r : DatasetStore::instance().load()) {
             for (const AnalysisBox &b : r.boxes) {
                 if (b.classId == id) {
@@ -867,10 +1001,32 @@ void TrainingToolWindow::refreshInspector()
             text += QStringLiteral("   %1%").arg(int(b.score * 100));
         }
         auto *it = new QListWidgetItem(colorDot(col), text, m_boxList);
+        if (DatasetStore::isCorrected(b)) {
+            // AI 原判留存并直接展示：一眼能看出「AI 判 A、人工改成 B」。
+            const QString aiName = DatasetStore::instance().className(b.aiClassId);
+            text += QStringLiteral("   · AI: %1%2")
+                        .arg(aiName,
+                             b.aiScore > 0.f
+                                 ? QStringLiteral(" %1%").arg(int(b.aiScore * 100))
+                                 : QString());
+            it->setText(text);
+            it->setToolTip(tr("AI 原判 %1，已人工修正为 %2").arg(aiName, name));
+        }
         it->setData(Qt::UserRole, i);
     }
     m_boxList->setCurrentRow(sel);
     m_syncingInspector = false;
+
+    // 被删掉的 AI 框数（保存在记录里，可恢复）。
+    const int deleted = (m_current >= 0 && m_current < m_records.size())
+                            ? m_records[m_current].deletedBoxes.size() : 0;
+    if (m_boxDeletedInfo) {
+        m_boxDeletedInfo->setText(tr("已删除 %1 个 AI 框").arg(deleted));
+        m_boxDeletedInfo->setVisible(deleted > 0);
+    }
+    if (m_restoreDeletedBtn) {
+        m_restoreDeletedBtn->setVisible(deleted > 0);
+    }
 }
 
 void TrainingToolWindow::syncInspectorSelection(int index)
@@ -923,6 +1079,7 @@ QWidget *TrainingToolWindow::buildQcPage()
     kpiRow->addWidget(makeKpi(tr("已标注"), &m_kpiDone));
     kpiRow->addWidget(makeKpi(tr("待标注"), &m_kpiTodo));
     kpiRow->addWidget(makeKpi(tr("目标框总数"), &m_kpiBoxes));
+    kpiRow->addWidget(makeKpi(tr("已修正"), &m_kpiFixed));
     v->addLayout(kpiRow);
 
     auto *dist = new QFrame(page);
@@ -1378,6 +1535,7 @@ void TrainingToolWindow::openRecord(int index)
         return;
     }
     m_current = index;
+    m_openEpochMs = QDateTime::currentMSecsSinceEpoch();
     const SampleRecord &r = m_records[index];
     QImage img(r.framePath);
     m_canvas->setImage(img);
@@ -1393,8 +1551,7 @@ void TrainingToolWindow::openRecord(int index)
     }
     m_canvas->setBoxes(boxes);
     m_annoName->setText(r.channel);
-    uikit::setChip(m_annoReason,
-                   r.reason.isEmpty() ? tr("manual") : r.reason,
+    uikit::setChip(m_annoReason, reasonText(r.reason),
                    r.reason == QLatin1String("low_conf") ? ChipWarn : ChipMuted);
     m_annoIndex->setText(QStringLiteral("%1 / %2").arg(index + 1).arg(m_records.size()));
     refreshInspector();
@@ -1407,10 +1564,35 @@ void TrainingToolWindow::saveCurrent()
         return;
     }
     SampleRecord &r = m_records[m_current];
-    r.boxes = m_canvas->boxes();
-    DatasetStore::instance().saveLabels(r, r.boxes);
+    const QVector<AnalysisBox> newBoxes = m_canvas->boxes();
+
+    // 审计：找出这一轮被人工删掉的 AI 框。AI 框有稳定 boxId，按 id 比对即可；
+    // 删除的框移入 deletedBoxes 随样本保存（不进训练、可恢复、可统计）。
+    QSet<int> present;
+    for (const AnalysisBox &b : newBoxes) {
+        if (b.boxId >= 0) {
+            present.insert(b.boxId);
+        }
+    }
+    QSet<int> alreadyDeleted;
+    for (const AnalysisBox &b : r.deletedBoxes) {
+        alreadyDeleted.insert(b.boxId);
+    }
+    for (const AnalysisBox &b : r.boxes) {
+        if (b.boxId >= 0 && b.aiClassId >= 0 && !present.contains(b.boxId)
+            && !alreadyDeleted.contains(b.boxId)) {
+            r.deletedBoxes.append(b);
+        }
+    }
+
+    r.boxes = newBoxes;
     r.done = true;
-    DatasetStore::instance().rewrite(m_records);
+    r.reviewedAt = QDateTime::currentDateTime().toString(Qt::ISODate);
+    if (m_openEpochMs > 0) {
+        r.reviewMs = int(QDateTime::currentMSecsSinceEpoch() - m_openEpochMs);
+    }
+    DatasetStore::instance().saveLabels(r, r.boxes);
+    DatasetStore::instance().updateRecord(r);
     reload();
     if (m_current + 1 < m_records.size()) {
         openRecord(m_current + 1);
@@ -1427,11 +1609,14 @@ void TrainingToolWindow::refreshQc()
 {
     const QVector<SampleRecord> recs = DatasetStore::instance().load();
     const QVector<ClassDef> cls = DatasetStore::instance().classes();
-    int done = 0, boxes = 0, unknown = 0;
+    int done = 0, boxes = 0, unknown = 0, fixed = 0;
     QHash<int, int> counts;   // class id -> box count
     for (const SampleRecord &r : recs) {
         if (r.done) {
             ++done;
+        }
+        if (recordCorrected(r)) {
+            ++fixed;
         }
         for (const AnalysisBox &b : r.boxes) {
             ++boxes;
@@ -1457,6 +1642,10 @@ void TrainingToolWindow::refreshQc()
     if (m_kpiBoxes) {
         m_kpiBoxes->setText(QString::number(boxes));
         m_kpiBoxes->setStyleSheet(QStringLiteral("color:%1;").arg(tk.accent.name()));
+    }
+    if (m_kpiFixed) {
+        m_kpiFixed->setText(QString::number(fixed));
+        m_kpiFixed->setStyleSheet(QStringLiteral("color:%1;").arg(tk.warning.name()));
     }
     if (m_qcBadge) {
         if (recs.isEmpty()) {
@@ -1489,7 +1678,7 @@ void TrainingToolWindow::refreshQc()
             const ClassDef &c = cls[i];
             const int count = counts.value(c.id, 0);
             const int pct = boxes > 0 ? int(100.0 * count / boxes + 0.5) : 0;
-            const QString display = c.zh.isEmpty() ? c.name : c.zh;
+            const QString display = DatasetStore::instance().displayName(c);
 
             auto *row = new QWidget(host);
             auto *rv = new QVBoxLayout(row);
@@ -1497,7 +1686,7 @@ void TrainingToolWindow::refreshQc()
             rv->setSpacing(4);
             auto *top = new QHBoxLayout();
             top->setSpacing(6);
-            auto *n = fieldLabel(QStringLiteral("%1 (%2)").arg(display, c.name), row);
+            auto *n = fieldLabel(display, row);
             auto *val = new QLabel(QStringLiteral("%1 (%2%)").arg(count).arg(pct), row);
             val->setObjectName(QStringLiteral("MonoValue"));
             val->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
