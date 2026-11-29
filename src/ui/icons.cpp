@@ -191,6 +191,9 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
     p.scale(k, k);
 
     QPainterPath path;
+    // Glyphs drawn as a solid silhouette (filled with the theme colour) rather
+    // than a stroked outline.
+    QPainterPath filledPath;
     // Extra ink a single stroked path cannot express: dashed selection corners
     // (region select) and filled noise dots (denoise).
     QPainterPath dashedPath;
@@ -217,16 +220,30 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
         path.addEllipse(QPointF(12, 12), 3, 3);
         break;
     case Gear: {
-        path.addEllipse(QPointF(12, 12), 3, 3);
-        QPainterPath ring;
+        // Solid cog wheel: eight flat-topped teeth around a ring with a
+        // punched centre hole (matches the reference gear mark).
+        const QPointF c(12, 12);
+        const qreal tipR = 10.2;    // tooth tip radius
+        const qreal rootR = 7.45;   // valley / root radius
         const int teeth = 8;
+        const qreal step = 2 * M_PI / teeth;
+        const qreal half = step * 0.19;   // half angular width of a tooth tip
+        const qreal slope = step * 0.12;  // angular width of a tooth flank
+        auto pt = [&](qreal rad, qreal ang) {
+            return QPointF(c.x() + std::cos(ang) * rad,
+                           c.y() + std::sin(ang) * rad);
+        };
+        QPolygonF cog;
         for (int i = 0; i < teeth; ++i) {
-            const qreal a = i * 2 * M_PI / teeth;
-            const QPointF pt(12 + std::cos(a) * 8.5, 12 + std::sin(a) * 8.5);
-            ring.addEllipse(pt, 1.6, 1.6);
+            const qreal a = -M_PI / 2 + i * step;
+            cog << pt(tipR, a - half) << pt(tipR, a + half)
+                << pt(rootR, a + half + slope)
+                << pt(rootR, a + step - half - slope);
         }
-        path.addPath(ring);
-        path.addEllipse(QPointF(12, 12), 6, 6);
+        filledPath.addPolygon(cog);
+        QPainterPath bore;
+        bore.addEllipse(c, 3.15, 3.15);
+        filledPath = filledPath.subtracted(bore);
         break;
     }
     case Search:
@@ -601,6 +618,12 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
         path.lineTo(14.5, 13.2);
         path.closeSubpath();
         break;
+    }
+    if (!filledPath.isEmpty()) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        p.drawPath(filledPath);
+        return pm;
     }
     strokePath(p, path, color, w);
     if (!dashedPath.isEmpty()) {

@@ -19,6 +19,7 @@ class QVBoxLayout;
 class QStackedWidget;
 class QPushButton;
 class QDateEdit;
+class QTimeEdit;
 class QComboBox;
 class QTimer;
 QT_END_NAMESPACE
@@ -171,6 +172,9 @@ private:
     QStackedWidget *m_rightStack = nullptr;
     QWidget *m_pbFilter = nullptr;         // 左侧回放查询条件（仅回放模式显示）
     QDateEdit *m_pbDate = nullptr;
+    QTimeEdit *m_pbTimeStart = nullptr;    // 检索时段（左闭右闭，按分钟）
+    QTimeEdit *m_pbTimeEnd = nullptr;
+    QButtonGroup *m_pbDayGroup = nullptr;  // 快捷日期：今天/昨天/前天/自定义
     QLabel *m_treeCount = nullptr;          // 左栏资源目录在线通道数
     QToolButton *m_globalSnapBtn = nullptr; // 画布工具条：全局抓拍
     QToolButton *m_globalCloseBtn = nullptr; // 画布工具条：全部关闭

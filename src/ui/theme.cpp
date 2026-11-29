@@ -18,29 +18,27 @@ ThemeTokens ThemeTokens::light()
     ThemeTokens t;
     t.name = QStringLiteral("light");
 
-    // Zeroo AI product palette (slate + blue): calm neutrals with a single
-    // primary blue and semantic status colours (green=ok, amber=warning,
-    // rose=bad) used for confidence / state chips.
-    t.bgRoot     = c("#F8FAFC");
-    t.bgPanel    = c("#FFFFFF");
-    t.bgElevated = c("#FFFFFF");
-    t.bgInput    = c("#F1F5F9");
-    t.bgHover    = c("#EEF2F7");
-    t.border       = c("#E2E8F0");
-    t.borderStrong = c("#CBD5E1");
-    t.divider      = c("#EEF2F6");
+    // 清爽浅色（白天）：干净 slate 底 + 克制边框 + 单一品牌蓝。
+    t.bgRoot     = c("#F1F5F9");   // 主画布 / 分屏间隙
+    t.bgPanel    = c("#FFFFFF");   // 侧边栏 / 底部工具栏
+    t.bgElevated = c("#FFFFFF");   // 顶部导航 / 卡片容器
+    t.bgInput    = c("#F8FAFC");
+    t.bgHover    = c("#F1F5F9");
+    t.border       = c("#E2E8F0"); // 分割线 / 常规控件边框
+    t.borderStrong = c("#CBD5E1"); // 控件实边框（输入框等）
+    t.divider      = c("#E2E8F0");
 
-    t.text  = c("#1E293B");
-    t.text2 = c("#475569");
-    t.muted = c("#94A3B8");
+    t.text  = c("#0F172A");
+    t.text2 = c("#334155");
+    t.muted = c("#64748B");
 
     t.accent      = c("#2563EB");
     t.accent2     = c("#1D4ED8");
     t.accentSoft  = QColor(37, 99, 235, 20);
     t.accentSoft2 = QColor(37, 99, 235, 40);
 
-    t.success     = c("#16A34A");
-    t.successSoft = QColor(22, 163, 74, 26);
+    t.success     = c("#10B981");
+    t.successSoft = QColor(16, 185, 129, 26);
     t.warning     = c("#F59E0B");
     t.warningSoft = QColor(245, 158, 11, 32);
     t.danger      = c("#E11D48");
@@ -48,13 +46,20 @@ ThemeTokens ThemeTokens::light()
 
     t.videoBg = c("#F1F5F9");
 
+    // 视频窗格 / 胶囊角色色。
+    t.slotBg        = c("#F8FAFC");
+    t.slotBorder    = c("#E2E8F0");
+    t.slotActiveBg  = c("#EFF6FF");
+    t.pillBg        = c("#F1F5F9");
+    t.pillBorder    = c("#CBD5E1");
+
     // Custom-painted widgets: pale groove/panel, dark ticks, blue thumb.
     t.segmentedTrack   = c("#E2E8F0");
-    t.segmentedThumb   = c("#2B7FFF");
-    t.segmentedTextOff = c("#475569");
+    t.segmentedThumb   = c("#2563EB");
+    t.segmentedTextOff = c("#334155");
     t.timelineBg       = c("#F1F5F9");
     t.timelineTrack    = c("#E2E8F0");
-    t.timelineTick     = c("#475569");
+    t.timelineTick     = c("#334155");
     t.timelineClip     = c("#2563EB");
     t.timelinePlayhead = c("#EF4444");
     return t;
@@ -65,44 +70,50 @@ ThemeTokens ThemeTokens::dark()
     ThemeTokens t;
     t.name = QStringLiteral("dark");
 
-    // Dark layers (HTML prototype): the center stage is the darkest, the
-    // surrounding chrome is one step lighter and cards one step above that.
-    // Dividing lines use a single skeleton color so panel edges stay continuous.
-    t.bgRoot     = c("#0F131A");   // stageBg: center video stage
-    t.bgPanel    = c("#161B24");   // surfaceBg: top / side / bottom chrome
-    t.bgElevated = c("#283244");   // cardBorder tone, used for raised surfaces
-    t.bgInput    = c("#1E2532");   // cardBg: inputs / cards
-    t.bgHover    = c("#283244");
-    t.border       = c("#283244"); // cardBorder: inner cards / controls
-    t.borderStrong = c("#232B3A"); // skeletonBorder: the one-pixel panel divider
-    t.divider      = c("#232B3A"); // same continuous line between regions
+    // 深岩蓝灰（夜间）：三层表面明度阶梯（画布最深 → 侧栏/底栏 → 顶栏/卡片），
+    // 避免纯黑死黑；边框统一骨架色，强调色只做点亮不做大面积铺色。
+    t.bgRoot     = c("#141923");   // 主画布 / 分屏间隙 / 视频底
+    t.bgPanel    = c("#1B2230");   // 左侧目录 / 底部工具栏
+    t.bgElevated = c("#222B3B");   // 顶部导航 / 卡片容器
+    t.bgInput    = c("#141923");   // 输入框 / 下拉框
+    t.bgHover    = c("#222B3B");
+    t.border       = c("#2E3A4E"); // 分割线 / 常规控件边框
+    t.borderStrong = c("#2E3A4E");
+    t.divider      = c("#2E3A4E");
 
-    t.text  = c("#E6EDF3");
-    t.text2 = c("#9AA7B6");
-    t.muted = c("#5F6B7A");
+    t.text  = c("#F1F5F9");
+    t.text2 = c("#CBD5E1");
+    t.muted = c("#94A3B8");
 
-    t.accent      = c("#2B7FFF");
+    t.accent      = c("#3B82F6");
     t.accent2     = c("#60A5FA");
-    t.accentSoft  = QColor(43, 127, 255, 34);
-    t.accentSoft2 = QColor(43, 127, 255, 62);
+    t.accentSoft  = QColor(59, 130, 246, 34);
+    t.accentSoft2 = QColor(59, 130, 246, 62);
 
-    t.success     = c("#22C55E");
-    t.successSoft = QColor(34, 197, 94, 30);
+    t.success     = c("#10B981");
+    t.successSoft = QColor(16, 185, 129, 30);
     t.warning     = c("#F59E0B");
     t.warningSoft = QColor(245, 158, 11, 30);
     t.danger      = c("#F43F5E");
     t.dangerSoft  = QColor(244, 63, 94, 30);
 
-    t.videoBg = c("#0F131A");
+    t.videoBg = c("#141923");
+
+    // 视频窗格 / 胶囊角色色。
+    t.slotBg        = c("#1E2636");
+    t.slotBorder    = c("#2C374B");
+    t.slotActiveBg  = c("#22304A");
+    t.pillBg        = c("#2A3548");
+    t.pillBorder    = c("#3B4963");
 
     // Dark prototype palette: preserved exactly as before for night mode.
-    t.segmentedTrack   = c("#11161F");
-    t.segmentedThumb   = c("#2B7FFF");
-    t.segmentedTextOff = c("#9AA7B6");
-    t.timelineBg       = c("#11161F");
-    t.timelineTrack    = c("#1A2230");
-    t.timelineTick     = c("#5C6B82");
-    t.timelineClip     = c("#2563EB");
+    t.segmentedTrack   = c("#1E2636");
+    t.segmentedThumb   = c("#3B82F6");
+    t.segmentedTextOff = c("#CBD5E1");
+    t.timelineBg       = c("#141923");
+    t.timelineTrack    = c("#2E3A4E");
+    t.timelineTick     = c("#CBD5E1");
+    t.timelineClip     = c("#3B82F6");
     t.timelinePlayhead = c("#EF4444");
     return t;
 }
@@ -205,6 +216,11 @@ QString ThemeManager::buildStyleSheet() const
     put("danger", m_tokens.danger);
     put("dangerSoft", m_tokens.dangerSoft);
     put("videoBg", m_tokens.videoBg);
+    put("slotBg", m_tokens.slotBg);
+    put("slotBorder", m_tokens.slotBorder);
+    put("slotActiveBg", m_tokens.slotActiveBg);
+    put("pillBg", m_tokens.pillBg);
+    put("pillBorder", m_tokens.pillBorder);
     rep.insert(QStringLiteral("%radiusPanel%"), QString::number(m_tokens.radiusPanel));
     rep.insert(QStringLiteral("%radiusCard%"), QString::number(m_tokens.radiusCard));
     rep.insert(QStringLiteral("%radiusBtn%"), QString::number(m_tokens.radiusBtn));

@@ -26,6 +26,10 @@ struct ThemeTokens {
 
     QColor videoBg;
 
+    // 视频窗格（空槽 / 选中空槽）与用户胶囊等角色色，见 theme.qss。
+    QColor slotBg, slotBorder, slotActiveBg;
+    QColor pillBg, pillBorder;
+
     // Custom-painted widget colours (segmented control / timeline). Kept in
     // tokens so light mode never falls back to the dark prototype palette.
     QColor segmentedTrack, segmentedThumb, segmentedTextOff;

@@ -80,6 +80,7 @@ private:
     bool applyCrop();            // push m_crop to mpv (retries until possible)
     void loadPending();          // loadfile once the render context is ready
     void onRenderReady();        // called by the Renderer after GL init
+    void onFirstFrameShown();    // called by the Renderer when the first frame is presented
     void applyExternalSubtitle(); // sub-add the configured external subtitle file
 
 public:

@@ -159,8 +159,8 @@ QToolButton#TreeViewTab:checked {
 /* 在线通道数：12px 胶囊徽章，数字高亮，和标题垂直居中对齐。 */
 QLabel#TreeCount {
     color: %text2%;
-    background: %bgInput%;
-    border: 1px solid %border%;
+    background: %pillBg%;
+    border: 1px solid %pillBorder%;
     border-radius: 9px;
     padding: 2px 8px;
     font-size: 12px;
@@ -174,6 +174,44 @@ QWidget#PlaybackFilter {
 QLabel#PlaybackFilterLabel {
     color: %text2%;
     font-size: 13px;
+}
+/* 快捷日期 chip：今天 / 昨天 / 前天 / 自定义。选中用主题蓝浅底。 */
+QToolButton#PlaybackChip {
+    background: %bgPanel%;
+    border: 1px solid %border%;
+    border-radius: 11px;
+    color: %text2%;
+    padding: 4px 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QToolButton#PlaybackChip:hover { color: %accent%; border-color: %accentSoft2%; }
+QToolButton#PlaybackChip:checked {
+    background: %accentSoft%;
+    border-color: %accent%;
+    color: %accent%;
+}
+/* 查询日期 / 时段范围 输入框：与抽屉底色区分，焦点用主题蓝描边。 */
+QDateEdit#PlaybackDateEdit, QTimeEdit#PlaybackTimeEdit {
+    background: %bgPanel%;
+    border: 1px solid %border%;
+    border-radius: 7px;
+    padding: 5px 8px;
+    color: %text%;
+    font-size: 12.5px;
+    min-height: 18px;
+}
+QDateEdit#PlaybackDateEdit:hover, QTimeEdit#PlaybackTimeEdit:hover {
+    border-color: %borderStrong%;
+}
+QDateEdit#PlaybackDateEdit:focus, QTimeEdit#PlaybackTimeEdit:focus {
+    border-color: %accent%;
+}
+QDateEdit#PlaybackDateEdit::drop-down { border: none; width: 18px; }
+QDateEdit#PlaybackDateEdit::down-arrow {
+    image: url(:/resources/chevron-down.svg);
+    width: 9px;
+    height: 9px;
 }
 /* 一级模式 Tab（实时预览 / 录像回放）由 ModeTabBar 自绘；现位于顶栏内。 */
 QWidget#ModeTabBar { background: transparent; border: none; }
@@ -284,8 +322,8 @@ QToolButton#WinClose:hover { background: %danger%; }
 QToolButton#WinClose:hover { color: #FFFFFF; }
 
 QToolButton#UserBtn {
-    background: %bgInput%;
-    border: 1px solid %border%;
+    background: %pillBg%;
+    border: 1px solid %pillBorder%;
     border-radius: 15px;
     color: %text%;
     padding: 0 14px 0 10px;
@@ -557,16 +595,22 @@ QSplitter#BodySplitter::handle {
 
 QWidget#VideoArea { background: %bgRoot%; }
 QWidget#GridEmpty { background: transparent; }
-/* 空窗格占位：未选通道时先把分屏格子画出来。 */
+/* 空窗格占位：未选通道时先把分屏格子画出来（专用角色色，不随 bgRoot）。 */
 QWidget#GridEmptySlot {
-    background: %bgRoot%;
-    border: 1px solid %border%;
+    background: %slotBg%;
+    border: 1px solid %slotBorder%;
     border-radius: 6px;
 }
+/* 未播放窗格被选中（下一个通道的落点）：淡蓝底 + 强调色边框，不整块铺亮蓝。 */
+QWidget#GridEmptySlot[active="true"] {
+    background: %slotActiveBg%;
+    border: 1px solid %accent%;
+}
+QWidget#GridEmptySlot[active="true"] QLabel#GridEmptySlotHint { color: %accent%; }
 QLabel#GridEmptySlotHint { color: %muted%; font-size: 11px; }
 /* Grid divider: the host background shows through the inter-cell gaps.
    Same one-pixel skeleton color as the region dividers. */
-QWidget#GridHost { background: %borderStrong%; }
+QWidget#GridHost { background: %borderStrong%; }   /* 分屏间隙 = 分割线色 */
 
 /* VideoTile is a QWidget subclass, so Qt does not paint stylesheet borders or
    backgrounds on it (WA_StyledBackground stays off for subclasses). The active
@@ -594,21 +638,22 @@ QWidget#TileBar {
     border-top: 1px solid %border%;
     border-radius: 0;
 }
-/* 顶部 AI 分析条：半透明玻璃，悬停窗格时由代码提升不透明度。 */
+/* 顶部 AI 分析条：随主题切换的玻璃条（浅色主题浅底深字，深色主题深底浅字）。
+   悬停窗格时由代码提升边框强度。 */
 QWidget#TileAiBar {
-    background: rgba(12, 16, 24, 150);
-    border: 1px solid rgba(255, 255, 255, 35);
+    background: %bgElevated%;
+    border: 1px solid %border%;
     border-radius: 8px;
 }
 QWidget#TileAiBar[hovered="true"] {
-    background: rgba(12, 16, 24, 235);
-    border: 1px solid rgba(255, 255, 255, 65);
+    background: %bgElevated%;
+    border: 1px solid %borderStrong%;
 }
 /* AI 检查激活态：盾牌按钮变蓝，与悬浮面板里的目标选择联动。 */
 QToolButton#BarBtn[aiActive="true"] {
-    color: #60A5FA;
-    background: rgba(59, 130, 246, 56);
-    border: 1px solid rgba(59, 130, 246, 130);
+    color: %accent%;
+    background: %accentSoft%;
+    border: 1px solid %accent%;
 }
 
 /* ==========================================================================
@@ -716,19 +761,19 @@ QComboBox#AiThreshold QAbstractItemView::item:selected {
 /* 底部固定条（#TileBar）与顶部悬浮 AI 条（#TileAiBar）共用按钮 objectName，
    但配色取向不同：顶部为固定深玻璃+浅字，底部随主题（浅底深字 / 深底浅字）。 */
 
-/* --- 顶部悬浮 AI 条：固定浅色方案（深色玻璃上永远可读） --- */
+/* --- 顶部悬浮 AI 条：随主题配色（与底部固定条一致） --- */
 QWidget#TileAiBar QToolButton#BarBtn {
     background: transparent;
     border: none;
     border-radius: 6px;
-    color: #C7CDD4;
+    color: %text2%;
     font-size: 12px;
     padding: 3px 8px;
 }
-QWidget#TileAiBar QToolButton#BarBtn:hover { background: rgba(255, 255, 255, 18); color: #FFFFFF; }
-QWidget#TileAiBar QToolButton#BarBtn:pressed { background: rgba(255, 255, 255, 30); }
-QWidget#TileAiBar QToolButton#BarBtn:checked { color: #8AB4F8; background: rgba(138, 180, 248, 30); }
-QWidget#TileAiBar QToolButton#BarBtn:disabled { color: rgba(199, 205, 212, 80); }
+QWidget#TileAiBar QToolButton#BarBtn:hover { background: %bgHover%; color: %text%; }
+QWidget#TileAiBar QToolButton#BarBtn:pressed { background: %border%; }
+QWidget#TileAiBar QToolButton#BarBtn:checked { color: %accent%; background: %accentSoft%; }
+QWidget#TileAiBar QToolButton#BarBtn:disabled { color: %muted%; }
 
 /* --- 底部固定条 / 回放进度条：随主题配色 --- */
 QWidget#TileBar QToolButton#BarBtn, QWidget#TileBar QToolButton#BarPlay {
@@ -754,7 +799,7 @@ QWidget#TileBar QToolButton#BarBtn:disabled { color: %muted%; }
 QWidget#TileBar QToolButton#BarBtn[role="close"]:hover { background: #C0392B; color: #FFFFFF; }
 
 QLabel#BarName { color: %text%; font-size: 11.5px; font-weight: 600; }
-QFrame#BarDot { background: #2ECC71; border-radius: 3px; }
+QFrame#BarDot { background: #10B981; border-radius: 3px; }
 QToolButton#BarPlay { padding: 3px 5px; }
 /* Visible caret for buttons that open a menu (播放速度 / 画面比例). */
 QToolButton#BarBtn::menu-button {

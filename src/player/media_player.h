@@ -263,6 +263,11 @@ public:
 signals:
     void stateChanged(zp::MediaState state);
     void started();
+    // The first decoded frame has actually been presented on screen (as opposed
+    // to started(), which only means the file/tracks are loaded). UIs use this
+    // to dismiss a "loading" overlay at the right moment. Not all backends emit
+    // it; connect defensively.
+    void firstFrameShown();
     void paused();
     void stopped();
     void failed(const QString &message);

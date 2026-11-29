@@ -11,6 +11,9 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QOpenGLWidget>
+#include <QImage>
+#include <QPixmap>
 #include <QFrame>
 #include <QMenu>
 #include <QAction>
@@ -32,6 +35,8 @@
 #include <QDebug>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QPainter>
+#include <QVariantAnimation>
 #include <QSettings>
 #include <QEvent>
 #include <QRegExp>
@@ -52,6 +57,111 @@ QIcon themedBarGlyph(icons::Glyph g, bool danger = false)
     ic.addPixmap(icons::glyph(g, active, 18), QIcon::Active, QIcon::Off);
     return ic;
 }
+} // namespace
+
+namespace {
+// 起播/缓冲加载层：暗色轻柔遮罩 + 旋转圆环 + 文案，盖在视频画面上。
+// 首帧真正上屏后淡出（见 VideoTile 连接 firstFrameShown / started 兜底）。
+class TileSpinner : public QWidget {
+public:
+    explicit TileSpinner(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        m_timer.setInterval(40);
+        connect(&m_timer, &QTimer::timeout, this, [this]() {
+            m_angle = (m_angle + 16) % 360;
+            update();
+        });
+        m_fade.setDuration(220);
+        connect(&m_fade, &QVariantAnimation::valueChanged, this,
+                [this](const QVariant &v) { m_opacity = v.toReal(); update(); });
+        connect(&m_fade, &QVariantAnimation::finished, this, [this]() { hide(); });
+        hide();
+    }
+    void showSpinning(const QString &label)
+    {
+        m_label = label;
+        m_fade.stop();
+        m_opacity = 1.0;
+        show();
+        raise();
+        if (!m_timer.isActive()) {
+            m_timer.start();
+        }
+        update();
+    }
+    void fadeOut()
+    {
+        if (!isVisible() || m_opacity <= 0.01) {
+            hide();
+            m_timer.stop();
+            return;
+        }
+        m_timer.stop();
+        m_fade.stop();
+        m_fade.setStartValue(m_opacity);
+        m_fade.setEndValue(0.0);
+        m_fade.start();
+    }
+    void hideNow()
+    {
+        m_fade.stop();
+        m_timer.stop();
+        m_opacity = 0.0;
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        if (m_opacity <= 0.01) {
+            return;
+        }
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const qreal op = m_opacity;
+
+        // 用主题背景色铺满：画面尚未上屏时不再露出 GL 面的黑底。
+        // 浅色主题浅底深字、深色主题深底浅字，跟随整体色调。
+        const ThemeTokens &t = ThemeManager::instance().tokens();
+        QColor bg = t.videoBg;
+        bg.setAlphaF(0.97 * op);
+        p.fillRect(rect(), bg);
+
+        const int sz = 40;
+        const QPointF c(width() / 2.0, height() / 2.0 - 6);
+        const QRectF arc(c.x() - sz / 2.0, c.y() - sz / 2.0, sz, sz);
+        QColor trackCol = t.muted;
+        trackCol.setAlphaF(0.30 * op);
+        QPen track(trackCol, 4);
+        track.setCapStyle(Qt::RoundCap);
+        p.setPen(track);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(arc);
+        QColor ringCol = t.accent;
+        ringCol.setAlphaF(1.0 * op);
+        QPen ring(ringCol, 4);
+        ring.setCapStyle(Qt::RoundCap);
+        p.setPen(ring);
+        p.drawArc(arc, int(m_angle * 16), int(120 * 16));
+
+        QColor textCol = t.text2;
+        textCol.setAlphaF(0.92 * op);
+        p.setPen(textCol);
+        QFont f = p.font();
+        f.setPixelSize(qBound(11, width() / 24, 14));
+        p.setFont(f);
+        p.drawText(QRect(0, int(c.y() + sz / 2.0 + 12), width(), 22),
+                   Qt::AlignHCenter | Qt::AlignTop, m_label);
+    }
+
+private:
+    QTimer m_timer;
+    QVariantAnimation m_fade;
+    int m_angle = 0;
+    qreal m_opacity = 1.0;
+    QString m_label;
+};
 } // namespace
 
 VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
@@ -132,6 +242,11 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
         m_aiOverlay->setGeometry(m_video->rect());
         m_aiOverlay->raise();
         m_video->installEventFilter(this);
+
+        // 起播/缓冲加载层：盖在画面之上，首帧上屏后淡出。
+        auto *spinner = new TileSpinner(m_video);
+        spinner->setGeometry(m_video->rect());
+        m_loadingOverlay = spinner;
     }
 
     // --- 顶部悬浮：AI 分析层（与播放器操作解耦） ---
@@ -198,6 +313,13 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
         }
     });
 
+    // 首帧真正上屏 → 撤掉加载层（mpv 会发；其他后端不发则靠 started 兜底）。
+    connect(m_player, &IMediaPlayer::firstFrameShown, this, [this]() {
+        if (auto *sp = static_cast<TileSpinner *>(m_loadingOverlay)) {
+            sp->fadeOut();
+        }
+    });
+
     connect(m_player, &IMediaPlayer::started, this, [this]() {
         // 出画即成功：清掉看门狗、复位重连计数，避免健康流被误重连
         disarmFirstFrameWatchdog();
@@ -208,6 +330,18 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
         maybeShowHint();
         setState(Playing, tr("播放中"));
         m_stage->setCurrentWidget(m_video ? m_video : m_overlay);
+        // 新流已加载：稍等首帧上屏再撤掉过渡冻结帧，避免撤早了露出黑帧。
+        if (m_freeze && m_freeze->isVisible()) {
+            QTimer::singleShot(250, this, [this]() { clearFreeze(); });
+        }
+        // 兜底：若后端不发 firstFrameShown，started 后 1.2s 收起加载层。
+        QTimer::singleShot(1200, this, [this]() {
+            if (auto *sp = static_cast<TileSpinner *>(m_loadingOverlay)) {
+                if (sp->isVisible()) {
+                    sp->fadeOut();
+                }
+            }
+        });
     });
     connect(m_player, &IMediaPlayer::stopped, this, [this]() {
         // 记录停止前是否真的在播：只有"正在播→流结束"才是意外断流需要重连；
@@ -228,6 +362,7 @@ VideoTile::VideoTile(const ChannelRef &ch, const QString &name, bool ptzCapable,
     });
     connect(m_player, &IMediaPlayer::failed, this, [this](const QString &msg) {
         setState(Failed, tr("播放失败"));
+        clearFreeze();
         m_overlayText->setToolTip(msg);
         if (!m_intentionalStop && m_liveReconnect) {
             scheduleReconnect(QStringLiteral("player-failed"));
@@ -306,6 +441,44 @@ void VideoTile::stop()
     }
     if (m_player) {
         m_player->stop();
+    }
+}
+
+void VideoTile::freezeFrame()
+{
+    if (!m_video) {
+        return;
+    }
+    // Grab the currently shown frame from the GL renderer so the segment
+    // switch keeps displaying it instead of the black gap while the next URL
+    // is being opened/decoded.
+    auto *gl = qobject_cast<QOpenGLWidget *>(m_video);
+    if (!gl) {
+        return;
+    }
+    const QImage img = gl->grabFramebuffer();
+    if (img.isNull()) {
+        return;
+    }
+    if (!m_freeze) {
+        m_freeze = new QLabel(m_video);
+        m_freeze->setObjectName(QStringLiteral("TileFreeze"));
+        m_freeze->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        m_freeze->setScaledContents(true);
+    }
+    m_freeze->setPixmap(QPixmap::fromImage(img));
+    m_freeze->setGeometry(m_video->rect());
+    m_freeze->raise();
+    if (m_aiBar) {
+        m_aiBar->raise();   // keep the floating AI bar usable above the freeze
+    }
+    m_freeze->show();
+}
+
+void VideoTile::clearFreeze()
+{
+    if (m_freeze) {
+        m_freeze->hide();
     }
 }
 
@@ -507,6 +680,23 @@ void VideoTile::setState(State state, const QString &text)
     } else {
         m_stage->setCurrentWidget(m_overlay);
     }
+    // 加载层：起播/缓冲时盖住黑板；切片段已有上一帧冻结时不盖暗罩。
+    if (auto *sp = static_cast<TileSpinner *>(m_loadingOverlay)) {
+        if (state == Connecting) {
+            const bool coveredByFreeze = m_hasPlayed && m_freeze && m_freeze->isVisible();
+            if (coveredByFreeze) {
+                sp->hideNow();
+            } else {
+                if (!m_hasPlayed) {
+                    clearFreeze();   // 初次起播抓到的黑帧没用，撤掉
+                }
+                sp->showSpinning(text);
+            }
+        } else if (state != Playing) {
+            // Playing 时等首帧真正上屏再淡出（见 firstFrameShown），此处不动。
+            sp->hideNow();
+        }
+    }
     updateTransportUi();
     updateCaptureUi();
 }
@@ -612,21 +802,12 @@ void VideoTile::buildControlBar()
         b->setToolButtonStyle(Qt::ToolButtonIconOnly);
         return b;
     };
-    // The floating bar is always a dark glass strip (independent of the light/
-    // dark theme), so its glyphs use a fixed light palette: muted grey at rest,
-    // a soft brand blue when active. This keeps the bar readable and calm in
-    // both themes instead of dark theme-tokens sinking into the glass.
-    auto barIcon = [](icons::Glyph g, bool danger = false) {
-        const QColor rest(0xC7, 0xCD, 0xD4);
-        const QColor active = danger ? QColor(0xFF, 0x8A, 0x80) : QColor(0x8A, 0xB4, 0xF8);
-        QIcon ic;
-        ic.addPixmap(icons::glyph(g, rest, 18), QIcon::Normal, QIcon::Off);
-        ic.addPixmap(icons::glyph(g, active, 18), QIcon::Normal, QIcon::On);
-        ic.addPixmap(icons::glyph(g, active, 18), QIcon::Active, QIcon::Off);
-        return ic;
-    };
-    auto dressBtn = [barIcon](QToolButton *b, icons::Glyph g) {
-        b->setIcon(barIcon(g));
+    // 顶部悬浮 AI 条现在随主题切换（浅色主题浅底深字、深色主题深底浅字），
+    // 因此图标用主题色并记住 glyph，随主题变化重绘（见 refreshFooterIcons）。
+    auto dressBtn = [](QToolButton *b, icons::Glyph g) {
+        b->setProperty("zGlyph", int(g));
+        b->setProperty("zDanger", false);
+        b->setIcon(themedBarGlyph(g, false));
         b->setIconSize(QSize(18, 18));
     };
     // 底部固定条按钮：记下 glyph + danger，图标随主题重绘（见 refreshFooterIcons）。
@@ -1075,7 +1256,7 @@ void VideoTile::positionControlBar()
     // 底部操作条/回放进度条已是画面下方的独立布局行，不再覆盖画面，这里只负责：
     //   - 顶部 AI 条仍悬浮在画面右上角；
     //   - 小窗格里把回放进度条收进 hover（避免 16 宫格太挤）。
-    const bool small = r.width() < 380 || r.height() < 150;
+    const bool tinyTile = r.width() < 380 || r.height() < 150;
     const int margin = 8;
 
     if (m_aiBar) {
@@ -1092,7 +1273,7 @@ void VideoTile::positionControlBar()
 
     // 回放进度条只在点播播放时出现；直播没有可拖拽时间轴。
     const bool showTransport = m_transportBar && m_hasTransport && m_isVod
-                               && (!small || m_hovered);
+                               && (!tinyTile || m_hovered);
     if (m_transportBar) {
         m_transportBar->setVisible(showTransport);
     }
@@ -1132,10 +1313,15 @@ void VideoTile::updateMuteUi()
 
 void VideoTile::refreshFooterIcons()
 {
-    // Re-render every bottom-bar glyph with the current theme palette. Buttons
-    // remember their glyph in the "zGlyph" property when dressed.
-    if (m_footer) {
-        const QList<QToolButton *> btns = m_footer->findChildren<QToolButton *>();
+    // Re-render every bar glyph with the current theme palette — both the fixed
+    // bottom bar and the floating top AI bar follow the light/dark theme now.
+    // Buttons remember their glyph in the "zGlyph" property when dressed.
+    const QList<QWidget *> bars = {m_footer, m_aiBar};
+    for (QWidget *bar : bars) {
+        if (!bar) {
+            continue;
+        }
+        const QList<QToolButton *> btns = bar->findChildren<QToolButton *>();
         for (QToolButton *b : btns) {
             const QVariant g = b->property("zGlyph");
             if (g.isValid()) {
@@ -1843,6 +2029,12 @@ bool VideoTile::eventFilter(QObject *watched, QEvent *event)
     if (watched == m_video && event->type() == QEvent::Resize && m_aiOverlay && m_video) {
         m_aiOverlay->setGeometry(m_video->rect());
         m_aiOverlay->raise();
+        if (auto *sp = static_cast<TileSpinner *>(m_loadingOverlay)) {
+            sp->setGeometry(m_video->rect());
+            if (sp->isVisible()) {
+                sp->raise();
+            }
+        }
         positionControlBar();
     }
 

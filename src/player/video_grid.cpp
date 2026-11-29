@@ -8,6 +8,11 @@
 #include <QStackedLayout>
 #include <QVBoxLayout>
 #include <QLayoutItem>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QStyle>
 
 namespace zp {
 
@@ -102,6 +107,12 @@ VideoGrid::VideoGrid(QWidget *parent)
     m_tiles.resize(slotsFor(m_kind).size());
     rebuildLayout();
     updateEmptyState();
+    // Default: highlight the first empty (un-played) pane so a double-clicked
+    // channel has an obvious target.
+    focusFirstEmpty();
+
+    // Accept channel drags (single channel or a whole directory) from the tree.
+    setAcceptDrops(true);
 }
 
 VideoGrid::~VideoGrid()
@@ -175,22 +186,23 @@ void VideoGrid::setLayoutKind(Layout kind)
     }
 
     m_kind = kind;
-    if (m_activeIndex >= m_tiles.size() || !m_tiles.value(m_activeIndex)) {
-        m_activeIndex = -1;
-        for (int i = 0; i < m_tiles.size(); ++i) {
-            if (m_tiles[i]) { m_activeIndex = i; break; }
+
+    // Clear any stale highlight before re-focusing, then default the ring to
+    // the first un-played pane (or the first live tile when the grid is full).
+    for (VideoTile *t : m_tiles) {
+        if (t) {
+            t->setSelected(false);
         }
     }
+    for (int i = 0; i < m_emptySlots.size(); ++i) {
+        setEmptySlotActive(i, false);
+    }
+    m_activeIndex = -1;
 
     rebuildLayout();
-    for (int i = 0; i < m_tiles.size(); ++i) {
-        if (m_tiles[i]) {
-            m_tiles[i]->setSelected(i == m_activeIndex);
-        }
-    }
     updateEmptyState();
+    focusFirstEmpty();
     emit layoutChanged(static_cast<int>(kind));
-    emitActive();
 }
 
 QWidget *VideoGrid::createEmptySlot(int index)
@@ -198,6 +210,7 @@ QWidget *VideoGrid::createEmptySlot(int index)
     auto *w = new QWidget(m_gridHost);
     w->setObjectName(QStringLiteral("GridEmptySlot"));
     w->setAttribute(Qt::WA_StyledBackground, true);
+    w->setProperty("active", false);
     auto *vl = new QVBoxLayout(w);
     vl->setContentsMargins(6, 6, 6, 6);
     vl->setSpacing(8);
@@ -345,6 +358,9 @@ void VideoGrid::addTileAt(VideoTile *tile, int index)
         m_tiles.resize(index + 1);
     }
     m_tiles[index] = tile;
+    // A pane that now holds a tile must not keep the empty-placeholder
+    // highlight, or it would reappear stale once the tile is closed.
+    setEmptySlotActive(index, false);
     rebuildLayout();
 }
 
@@ -362,6 +378,7 @@ void VideoGrid::openStream(const ChannelRef &ch, const QString &name,
                            bool ptzCapable, const QUrl &url, bool livePreview)
 {
     int index = indexOf(ch);
+    bool created = false;
     if (index < 0) {
         index = firstEmptyIndex();
         if (index < 0) {
@@ -379,9 +396,18 @@ void VideoGrid::openStream(const ChannelRef &ch, const QString &name,
         }
         VideoTile *tile = createTile(ch, name, ptzCapable);
         addTileAt(tile, index);
+        created = true;
     }
 
-    selectIndex(index);
+    if (created) {
+        // Focus the freshly filled pane, then advance the ring to the next
+        // un-played pane so the next double-click lands there.
+        selectIndex(index);
+        const int next = nextEmptyAfter(index);
+        if (next >= 0) {
+            selectIndex(next);
+        }
+    }
     if (VideoTile *tile = m_tiles.value(index)) {
         tile->setLivePreview(livePreview);
         tile->play(url);
@@ -395,6 +421,7 @@ void VideoGrid::closeStream(const ChannelRef &ch)
     if (index < 0) {
         return;
     }
+    const bool wasActive = (m_activeIndex == index);
     VideoTile *tile = m_tiles[index];
     m_tiles[index] = nullptr;
     if (tile) {
@@ -403,19 +430,24 @@ void VideoGrid::closeStream(const ChannelRef &ch)
     }
     rebuildLayout();
     emit streamClosed(ch);
-    if (m_activeIndex == index) {
-        m_activeIndex = -1;
-        for (int i = 0; i < m_tiles.size(); ++i) {
-            if (m_tiles[i]) { m_activeIndex = i; break; }
-        }
-        for (int i = 0; i < m_tiles.size(); ++i) {
-            if (m_tiles[i]) {
-                m_tiles[i]->setSelected(i == m_activeIndex);
-            }
+
+    // Reset every highlight, then re-focus the first un-played pane so exactly
+    // one pane stays highlighted after closing (no stale multi-highlight).
+    for (VideoTile *t : m_tiles) {
+        if (t) {
+            t->setSelected(false);
         }
     }
+    for (int i = 0; i < m_emptySlots.size(); ++i) {
+        setEmptySlotActive(i, false);
+    }
+    m_activeIndex = -1;
+    focusFirstEmpty();
+    if (wasActive) {
+        // The closed pane held the active channel: clear the PTZ/title readout.
+        emitActive();
+    }
     updateEmptyState();
-    emitActive();
 }
 
 void VideoGrid::setSingleChannel(const ChannelRef &ch)
@@ -475,6 +507,39 @@ void VideoGrid::showLoadingPlaceholder(const ChannelRef &ch, const QString &name
     tile->showConnecting(tr("连接中…"));
     addTileAt(tile, index);
     selectIndex(index);
+    const int next = nextEmptyAfter(index);
+    if (next >= 0) {
+        selectIndex(next);
+    }
+    updateEmptyState();
+}
+
+void VideoGrid::showLoadingPlaceholderAt(const ChannelRef &ch, const QString &name,
+                                         bool ptzCapable, int index)
+{
+    if (index < 0 || index >= m_tiles.size()) {
+        showLoadingPlaceholder(ch, name);
+        return;
+    }
+    if (indexOf(ch) >= 0) {
+        selectIndex(indexOf(ch));
+        return;
+    }
+    // Replace whatever occupies the target pane (drag-to-pane semantics).
+    if (VideoTile *old = m_tiles.value(index)) {
+        old->stop();
+        emit streamClosed(old->channel());
+        old->deleteLater();
+        m_tiles[index] = nullptr;
+    }
+    VideoTile *tile = createTile(ch, name, ptzCapable);
+    tile->showConnecting(tr("连接中…"));
+    addTileAt(tile, index);
+    selectIndex(index);
+    const int next = nextEmptyAfter(index);
+    if (next >= 0) {
+        selectIndex(next);
+    }
     updateEmptyState();
 }
 
@@ -502,15 +567,77 @@ void VideoGrid::markConnecting(const ChannelRef &ch)
 
 void VideoGrid::selectIndex(int index)
 {
-    if (index < 0 || index >= m_tiles.size() || !m_tiles.value(index)) {
+    if (index < 0 || index >= m_tiles.size()) {
         return;
     }
-    if (m_activeIndex >= 0 && m_activeIndex < m_tiles.size() && m_tiles[m_activeIndex]) {
-        m_tiles[m_activeIndex]->setSelected(false);
+    // Clear the previous focus ring (a live tile or an empty pane).
+    if (m_activeIndex >= 0 && m_activeIndex < m_tiles.size()) {
+        if (m_tiles.value(m_activeIndex)) {
+            m_tiles[m_activeIndex]->setSelected(false);
+        } else {
+            setEmptySlotActive(m_activeIndex, false);
+        }
     }
     m_activeIndex = index;
-    m_tiles[index]->setSelected(true);
-    emitActive();
+    if (m_tiles.value(index)) {
+        m_tiles[index]->setSelected(true);
+        emitActive();
+    } else {
+        // Empty pane: highlight it as the next drop/target, but keep the last
+        // playing channel as the "active" PTZ/title target (no emitActive).
+        setEmptySlotActive(index, true);
+    }
+}
+
+void VideoGrid::setEmptySlotActive(int index, bool on)
+{
+    QWidget *w = m_emptySlots.value(index, nullptr);
+    if (!w) {
+        return;
+    }
+    w->setProperty("active", on);
+    w->style()->unpolish(w);
+    w->style()->polish(w);
+    w->update();
+}
+
+int VideoGrid::nextEmptyAfter(int index) const
+{
+    const int n = m_tiles.size();
+    for (int off = 1; off <= n; ++off) {
+        const int i = (index + off) % n;
+        if (i >= 0 && !m_tiles.value(i)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int VideoGrid::emptyCount() const
+{
+    int n = 0;
+    for (int i = 0; i < m_tiles.size(); ++i) {
+        if (!m_tiles.value(i)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+void VideoGrid::focusFirstEmpty()
+{
+    const int empty = firstEmptyIndex();
+    if (empty >= 0) {
+        selectIndex(empty);
+        return;
+    }
+    // Grid is full: focus the first live tile.
+    for (int i = 0; i < m_tiles.size(); ++i) {
+        if (m_tiles.value(i)) {
+            selectIndex(i);
+            return;
+        }
+    }
 }
 
 void VideoGrid::emitActive()
@@ -578,6 +705,97 @@ void VideoGrid::closeAll()
     for (const zp::ChannelRef &ch : chans) {
         closeStream(ch);
     }
+}
+
+int VideoGrid::slotIndexAt(const QPoint &pos) const
+{
+    for (int i = 0; i < m_tiles.size(); ++i) {
+        QWidget *w = m_tiles.value(i) ? static_cast<QWidget *>(m_tiles.value(i))
+                                      : m_emptySlots.value(i, nullptr);
+        if (!w) {
+            continue;
+        }
+        const QPoint p = w->mapFrom(this, pos);
+        if (w->rect().contains(p)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void VideoGrid::handleDroppedChannels(const QList<DragChannel> &channels, int targetIndex)
+{
+    if (channels.isEmpty()) {
+        return;
+    }
+
+    // Single channel dropped onto a specific pane: play exactly there.
+    if (channels.size() == 1) {
+        const DragChannel &c = channels.first();
+        if (indexOf(c.ref) >= 0) {
+            selectIndex(indexOf(c.ref));   // already playing: just focus it
+            return;
+        }
+        const int idx = (targetIndex >= 0 && targetIndex < m_tiles.size())
+                            ? targetIndex
+                            : firstEmptyIndex();
+        if (idx < 0) {
+            return;
+        }
+        showLoadingPlaceholderAt(c.ref, c.name, c.ptzCapable, idx);
+        emit streamDropRequested(c.ref, c.name, c.ptzCapable);
+        return;
+    }
+
+    // A directory (or multi-selection): fill the empty panes in order with the
+    // first N channels; extra channels are ignored once the layout is full.
+    int ci = 0;
+    for (int i = 0; i < m_tiles.size() && ci < channels.size(); ++i) {
+        if (m_tiles.value(i)) {
+            continue;
+        }
+        // Skip channels already on screen to avoid duplicates.
+        const DragChannel &c = channels.at(ci++);
+        if (indexOf(c.ref) >= 0) {
+            continue;
+        }
+        showLoadingPlaceholderAt(c.ref, c.name, c.ptzCapable, i);
+        emit streamDropRequested(c.ref, c.name, c.ptzCapable);
+    }
+}
+
+void VideoGrid::dragEnterEvent(QDragEnterEvent *e)
+{
+    if (e->mimeData()->hasFormat(QString::fromLatin1(kChannelDragMime))) {
+        e->acceptProposedAction();
+    } else {
+        e->ignore();
+    }
+}
+
+void VideoGrid::dragMoveEvent(QDragMoveEvent *e)
+{
+    if (e->mimeData()->hasFormat(QString::fromLatin1(kChannelDragMime))) {
+        e->acceptProposedAction();
+    } else {
+        e->ignore();
+    }
+}
+
+void VideoGrid::dropEvent(QDropEvent *e)
+{
+    if (!e->mimeData()->hasFormat(QString::fromLatin1(kChannelDragMime))) {
+        e->ignore();
+        return;
+    }
+    const QList<DragChannel> channels =
+        decodeDragChannels(e->mimeData()->data(QString::fromLatin1(kChannelDragMime)));
+    if (channels.isEmpty()) {
+        e->ignore();
+        return;
+    }
+    handleDroppedChannels(channels, slotIndexAt(e->pos()));
+    e->acceptProposedAction();
 }
 
 void VideoGrid::updateEmptyState()

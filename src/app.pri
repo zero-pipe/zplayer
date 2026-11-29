@@ -58,6 +58,7 @@ HEADERS += \
     player/shaders.h \
     player/video_tile.h \
     player/video_grid.h \
+    player/channel_drag.h \
     ui/theme.h \
     ui/icons.h \
     ui/ai_check_panel.h \

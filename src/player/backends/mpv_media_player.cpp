@@ -158,6 +158,9 @@ public:
     // GL texture that holds the most recent frame (0 before the first paint).
     unsigned int frameTexture() const { return m_tex; }
 
+    // New source loaded: wait for its first frame again.
+    void resetFirstFrame() { m_firstFrameEmitted = false; }
+
 private:
     // (Re)allocate the FBO + texture when the widget size changes.
     void ensureRenderTarget(int w, int h)
@@ -205,8 +208,21 @@ private:
     static void onMpvRenderUpdate(void *ctx)
     {
         Renderer *self = static_cast<Renderer *>(ctx);
-        QMetaObject::invokeMethod(self, [self]() { self->maybeUpdate(); },
-                                  Qt::QueuedConnection);
+        QMetaObject::invokeMethod(self, [self]() {
+            // mpv calls this when it wants a repaint; UPDATE_FRAME means an
+            // actual new video frame is ready. The first one is our "picture is
+            // on screen" moment, which we forward so a loading overlay can hide.
+            if (self->m_gl) {
+                const uint64_t flags = mpv_render_context_update(self->m_gl);
+                if ((flags & MPV_RENDER_UPDATE_FRAME) && !self->m_firstFrameEmitted) {
+                    self->m_firstFrameEmitted = true;
+                    if (self->m_owner) {
+                        self->m_owner->onFirstFrameShown();
+                    }
+                }
+            }
+            self->maybeUpdate();
+        }, Qt::QueuedConnection);
     }
 
     MpvMediaPlayer *m_owner = nullptr;
@@ -216,6 +232,7 @@ private:
     int m_texW = 0;
     int m_texH = 0;
     quint64 m_frameSerial = 0;
+    bool m_firstFrameEmitted = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -400,6 +417,9 @@ void MpvMediaPlayer::open(const QUrl &url)
     }
     setState(MediaState::Opening);
     m_pendingUrl = url.toString();
+    if (m_renderer) {
+        m_renderer->resetFirstFrame();   // new source: expect a fresh first frame
+    }
     if (m_renderReady) {
         loadPending();
     }
@@ -413,6 +433,11 @@ void MpvMediaPlayer::onRenderReady()
     if (!m_pendingUrl.isEmpty()) {
         loadPending();
     }
+}
+
+void MpvMediaPlayer::onFirstFrameShown()
+{
+    emit firstFrameShown();
 }
 
 void MpvMediaPlayer::loadPending()

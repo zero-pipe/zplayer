@@ -56,6 +56,8 @@
 #include <QVBoxLayout>
 #include <QStackedWidget>
 #include <QDateEdit>
+#include <QTimeEdit>
+#include <QAbstractSpinBox>
 #include <QComboBox>
 #include <QDate>
 #include <QDateTime>
@@ -513,15 +515,78 @@ void PlayerWindow::buildUi()
         auto *pfLay = new QVBoxLayout(m_pbFilter);
         pfLay->setContentsMargins(10, 10, 10, 8);
         pfLay->setSpacing(6);
+
+        // 快捷日期：今天 / 昨天 / 前天 / 自定义（自定义=不预置日期，由日期控件选择）。
+        auto *dayRow = new QHBoxLayout;
+        dayRow->setSpacing(6);
+        m_pbDayGroup = new QButtonGroup(m_pbFilter);
+        m_pbDayGroup->setExclusive(true);
+        static const char *kDayChips[] = { "今天", "昨天", "前天", "自定义" };
+        for (int i = 0; i < 4; ++i) {
+            auto *chip = new QToolButton(m_pbFilter);
+            chip->setObjectName(QStringLiteral("PlaybackChip"));
+            chip->setText(tr(kDayChips[i]));
+            chip->setCheckable(true);
+            chip->setCursor(Qt::PointingHandCursor);
+            chip->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            m_pbDayGroup->addButton(chip, i);
+            dayRow->addWidget(chip);
+        }
+        m_pbDayGroup->button(0)->setChecked(true);
+        pfLay->addLayout(dayRow);
+
         auto *dateRow = new QHBoxLayout;
         auto *dLbl = new QLabel(tr("查询日期"), m_pbFilter);
         dLbl->setObjectName(QStringLiteral("PlaybackFilterLabel"));
         m_pbDate = new QDateEdit(QDate::currentDate(), m_pbFilter);
+        m_pbDate->setObjectName(QStringLiteral("PlaybackDateEdit"));
         m_pbDate->setCalendarPopup(true);
         m_pbDate->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
         dateRow->addWidget(dLbl);
         dateRow->addWidget(m_pbDate, 1);
         pfLay->addLayout(dateRow);
+
+        // 快捷日期点选：设置日期后若已选通道，立即检索；未选通道只改日期，
+        // 等用户点「检索录像」。设日期时屏蔽 dateChanged，避免刚选中的 chip 被回落成「自定义」。
+        connect(m_pbDayGroup, QOverload<int>::of(&QButtonGroup::buttonClicked),
+                this, [this](int id) {
+            if (id < 3) {
+                const QSignalBlocker blockDate(m_pbDate);
+                m_pbDate->setDate(QDate::currentDate().addDays(-id));
+            }
+            if (m_pbChannel.isValid()) {
+                queryPlaybackDay();
+            }
+        });
+        // 手动改日期 → 快捷态回落到「自定义」，选中状态不撒谎。
+        connect(m_pbDate, &QDateEdit::dateChanged, this, [this]() {
+            if (m_pbDayGroup && m_pbDayGroup->checkedId() != 3) {
+                if (QAbstractButton *custom = m_pbDayGroup->button(3)) {
+                    custom->setChecked(true);
+                }
+            }
+        });
+
+        auto *timeRow = new QHBoxLayout;
+        timeRow->setSpacing(6);
+        auto *tLbl = new QLabel(tr("时段范围"), m_pbFilter);
+        tLbl->setObjectName(QStringLiteral("PlaybackFilterLabel"));
+        m_pbTimeStart = new QTimeEdit(QTime(0, 0), m_pbFilter);
+        m_pbTimeEnd = new QTimeEdit(QTime(23, 59), m_pbFilter);
+        const QList<QTimeEdit *> timeEdits = { m_pbTimeStart, m_pbTimeEnd };
+        for (QTimeEdit *te : timeEdits) {
+            te->setObjectName(QStringLiteral("PlaybackTimeEdit"));
+            te->setDisplayFormat(QStringLiteral("HH:mm"));
+            te->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            te->setAlignment(Qt::AlignCenter);
+        }
+        auto *dash = new QLabel(QStringLiteral("—"), m_pbFilter);
+        dash->setObjectName(QStringLiteral("PlaybackFilterLabel"));
+        timeRow->addWidget(tLbl);
+        timeRow->addWidget(m_pbTimeStart, 1);
+        timeRow->addWidget(dash);
+        timeRow->addWidget(m_pbTimeEnd, 1);
+        pfLay->addLayout(timeRow);
 
         auto *qBtn = new QPushButton(tr("检索录像"), m_pbFilter);
         qBtn->setObjectName(QStringLiteral("PrimaryButton"));
@@ -872,11 +937,28 @@ void PlayerWindow::buildUi()
 
     // ---------------- Wiring ----------------
     connect(m_tree, &DeviceTreeView::channelActivated, this, &PlayerWindow::onChannelActivated);
+    // 单击通道只选中：回放模式用它选回放对象（之后点「检索录像」），预览模式
+    // 保持“单击只高亮，双击才播放”。
+    connect(m_tree, &DeviceTreeView::channelClicked, this,
+            [this](const zp::ChannelRef &ch, const QString &name, bool ptz) {
+        if (m_mode == 1) {
+            onChannelActivated(ch, name, ptz);
+        }
+    });
     connect(m_tree, &DeviceTreeView::childrenNeeded, this, [this](const QString &parentId) {
         m_api->fetchChildren(parentId);
     });
 
     connect(m_grid, &VideoGrid::activeChannelChanged, this, &PlayerWindow::onActiveChannelChanged);
+    // Channels dragged from the tree onto a pane: the grid already reserved the
+    // target slot; we only need to start the platform play session (the URL then
+    // flows back through onPlayStarted -> openStream into that pane).
+    connect(m_grid, &VideoGrid::streamDropRequested, this,
+            [this](const zp::ChannelRef &ch, const QString &name, bool ptzCapable) {
+                m_channelNames.insert(ch.key(), name);
+                m_channelPtz.insert(ch.key(), ptzCapable);
+                m_api->startPlay(ch);
+            });
     connect(m_grid, &VideoGrid::tilePlaybackStateChanged, this,
             [this](const zp::ChannelRef &ch, bool) {
                 if (ch == m_active) {
@@ -1420,6 +1502,21 @@ void PlayerWindow::queryPlaybackDay()
     const QDate d = m_pbDate ? m_pbDate->date() : QDate::currentDate();
     m_pbDayStart = QDateTime(d, QTime(0, 0, 0)).toMSecsSinceEpoch();
     m_pbDayEnd = m_pbDayStart + 24LL * 3600 * 1000;
+
+    // 时段范围：查询窗口左闭右闭，按分钟粒度。终点选到 23:59 视为当天最后一分钟，
+    // 否则 23:59:00 之后到 24:00 的片段会被漏掉。
+    QTime tStart = m_pbTimeStart ? m_pbTimeStart->time() : QTime(0, 0);
+    QTime tEnd = m_pbTimeEnd ? m_pbTimeEnd->time() : QTime(23, 59);
+    qint64 qStart = QDateTime(d, QTime(tStart.hour(), tStart.minute())).toMSecsSinceEpoch();
+    qint64 qEnd = QDateTime(d, QTime(tEnd.hour(), tEnd.minute())).toMSecsSinceEpoch();
+    if (tEnd == QTime(23, 59)) {
+        qEnd = m_pbDayEnd;
+    }
+    if (qStart >= qEnd) {
+        toastInfo(tr("时段开始时间需早于结束时间"));
+        return;
+    }
+
     if (m_pbTimeline) {
         m_pbTimeline->setDay(m_pbDayStart, m_pbDayEnd);
         m_pbTimeline->setSegments(QList<RecordingSegment>());
@@ -1429,7 +1526,7 @@ void PlayerWindow::queryPlaybackDay()
         m_pbSegHeader->setText(tr("查询中…"));
     }
     showPbEmptyState(tr("正在检索录像片段…"), QString());
-    m_api->queryRecordings(m_pbChannel, m_pbDayStart, m_pbDayEnd);
+    m_api->queryRecordings(m_pbChannel, qStart, qEnd);
 }
 
 void PlayerWindow::onRecordingsReady(const ChannelRef &ch,
@@ -1604,10 +1701,18 @@ void PlayerWindow::seekPlayback(qint64 absMs, bool fromTimeline)
     }
 
     // 平台没有运行中 seek：停旧会话，以目标绝对时间重新起播。
+    // 注意：这里不再 closeStream 销毁回放瓦片——保留同一个瓦片/mpv 实例，
+    // 让它停在上一段最后一帧，等新地址回来后直接 loadfile 切换，避免
+    // 「销毁重建 mpv」造成的整屏黑/闪。
     if (m_pbRecordId > 0) {
         m_api->stopPlayback(m_pbChannel, m_pbRecordId);
     }
-    if (m_pbGrid) m_pbGrid->closeStream(m_pbRef);
+    // 抓住当前这一帧盖在画面上，挡住新流加载/解码期间的黑帧（切片段过渡）。
+    if (m_pbGrid) {
+        if (VideoTile *t = m_pbGrid->activeTile()) {
+            t->freezeFrame();
+        }
+    }
     m_pbPlaying = false;
     m_pbLastRealPos = -1.0;
     m_pbStallTicks = 0;
@@ -1648,8 +1753,8 @@ void PlayerWindow::onPlaybackStarted(const ChannelRef &ch, qlonglong recordId,
     const QString name = m_channelNames.value(m_pbChannel.key(), m_pbChannel.channelId)
             + tr("（回放）");
     if (m_pbGrid) {
-        m_pbGrid->closeStream(m_pbRef);
-        // livePreview=false：回放是定长录像，播到尾不自动重连（回放自带看门狗）。
+        // 复用回放瓦片：openStream 若发现同 key 的瓦片已存在，会直接在同一个
+        // mpv 上 loadfile 新地址，而不是销毁重建（见 seekPlayback 的说明）。
         m_pbGrid->openStream(m_pbRef, name, false, url, false);
     }
     if (m_pbTimeline) {

@@ -6,10 +6,14 @@
 #include <QUrl>
 #include "platform/platform_api.h"
 #include "player/media_player.h"
+#include "player/channel_drag.h"
 
 QT_BEGIN_NAMESPACE
 class QGridLayout;
 class QStackedLayout;
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 QT_END_NAMESPACE
 
 namespace zp {
@@ -51,6 +55,10 @@ public:
     void focusChannel(const zp::ChannelRef &ch);
     // Show a connecting placeholder for a channel before its stream URL arrives.
     void showLoadingPlaceholder(const zp::ChannelRef &ch, const QString &name);
+    // Same, but reserved at a specific pane index (drag-to-pane). Evicts any
+    // tile already in that pane.
+    void showLoadingPlaceholderAt(const zp::ChannelRef &ch, const QString &name,
+                                  bool ptzCapable, int index);
     // Mark a channel's tile failed / back to connecting.
     void markFailed(const zp::ChannelRef &ch, const QString &message);
     void markConnecting(const zp::ChannelRef &ch);
@@ -86,6 +94,9 @@ public:
 
 signals:
     void activeChannelChanged(const zp::ChannelRef &ch, const QString &name, bool ptzCapable);
+    // A dropped channel needs its stream URL: the window starts the platform
+    // play session; playback then flows back through openStream().
+    void streamDropRequested(const zp::ChannelRef &ch, const QString &name, bool ptzCapable);
     void streamClosed(const zp::ChannelRef &ch);
     void retryRequested(const zp::ChannelRef &ch);
     void maximizeRequested(const zp::ChannelRef &ch);
@@ -114,9 +125,20 @@ private:
     void emitActive();
     int indexOf(const zp::ChannelRef &ch) const;
     int firstEmptyIndex() const;
+    int nextEmptyAfter(int index) const;
+    int emptyCount() const;
+    void focusFirstEmpty();
+    void setEmptySlotActive(int index, bool on);
+    int slotIndexAt(const QPoint &pos) const;
+    void handleDroppedChannels(const QList<DragChannel> &channels, int targetIndex);
     VideoTile *createTile(const zp::ChannelRef &ch, const QString &name, bool ptz);
     void updateEmptyState();
     QWidget *createEmptySlot(int index);   // 空窗格占位（细边框 + 提示）
+
+protected:
+    void dragEnterEvent(QDragEnterEvent *e) override;
+    void dragMoveEvent(QDragMoveEvent *e) override;
+    void dropEvent(QDropEvent *e) override;
 
     Layout m_kind = L2x2;
     int m_activeIndex = -1;

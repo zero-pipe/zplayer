@@ -57,6 +57,11 @@ public:
 
     void play(const QUrl &url);
     void stop();
+    // Freeze the last painted frame on top of the video (used during a
+    // playback segment switch so the brief black gap is hidden). Auto-clears
+    // once the next stream starts producing frames.
+    void freezeFrame();
+    void clearFreeze();
     void setSelected(bool selected);
 
     // ---- Picture fit / aspect ----
@@ -278,6 +283,8 @@ private:
     double m_lastPos = -1.0;               // last time-pos seen
     bool m_hovered = false;     // pointer over the video (small-tile bar)
     QLabel *m_hint = nullptr;   // one-time usage hint over the video
+    QLabel *m_freeze = nullptr; // 过渡冻结帧遮罩（切片段时盖住黑帧）
+    QWidget *m_loadingOverlay = nullptr; // 起播/缓冲加载层（旋转 + 文案）
     void maybeShowHint();
 
     // ROI selection (normalized to the video widget).

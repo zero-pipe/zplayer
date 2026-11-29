@@ -2,10 +2,12 @@
 #include "ui/icons.h"
 #include "ui/theme.h"
 #include "ui/pill_segment.h"
+#include "player/channel_drag.h"
 
 #include <QApplication>
 #include <QCursor>
 #include <QTimer>
+#include <functional>
 #include <QFile>
 #include <QMouseEvent>
 #include <QLineEdit>
@@ -15,9 +17,8 @@
 #include <QPainter>
 #include <QStandardItemModel>
 #include <QStandardItem>
+#include <QMimeData>
 #include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QLabel>
 #include <QModelIndex>
 #include <QColor>
 
@@ -36,6 +37,79 @@ constexpr int RoleLoading   = Qt::UserRole + 9;
 constexpr int RoleRes       = Qt::UserRole + 10; // channel resourceId (primary key)
 constexpr int RoleDevCode   = Qt::UserRole + 11; // device internal code (D...)
 constexpr int RoleChCode    = Qt::UserRole + 12; // channel internal code (C...)
+
+// Collects channel leaves under `item` (inclusive) into the drag payload. Group
+// placeholders ("加载中…" / "无设备") carry no RoleType and are skipped.
+void collectDragChannels(QStandardItem *item, QList<DragChannel> &out)
+{
+    if (!item) {
+        return;
+    }
+    const QString type = item->data(RoleType).toString();
+    if (type == QLatin1String("channel")) {
+        DragChannel c;
+        c.ref.resourceId = item->data(RoleRes).toString();
+        c.ref.deviceId   = item->data(RoleDev).toString();
+        c.ref.channelId  = item->data(RoleCh).toString();
+        c.ref.deviceCode = item->data(RoleDevCode).toString();
+        c.ref.channelCode = item->data(RoleChCode).toString();
+        c.name = item->data(RoleName).toString();
+        if (c.name.isEmpty()) {
+            c.name = item->text();
+        }
+        c.ptzCapable = item->data(RolePtz).toBool();
+        if (c.ref.isValid()) {
+            out.append(c);
+        }
+    }
+    for (int i = 0; i < item->rowCount(); ++i) {
+        collectDragChannels(item->child(i), out);
+    }
+}
+
+// Channel ref + display data carried by a channel row. Used by both the
+// single-click (select) and double-click (activate) paths.
+ChannelRef channelRefFromItem(const QStandardItem *item)
+{
+    ChannelRef ref;
+    ref.resourceId = item->data(RoleRes).toString();
+    ref.deviceId = item->data(RoleDev).toString();
+    ref.channelId = item->data(RoleCh).toString();
+    ref.deviceCode = item->data(RoleDevCode).toString();
+    ref.channelCode = item->data(RoleChCode).toString();
+    return ref;
+}
+
+// Model that packages dragged tree rows as channels: a channel row yields one
+// channel, a group row yields all its channel descendants. Lets the device
+// directory feed the video grid via a single drag MIME type.
+class ChannelItemModel : public QStandardItemModel {
+public:
+    explicit ChannelItemModel(QObject *parent = nullptr)
+        : QStandardItemModel(parent) {}
+
+    QStringList mimeTypes() const override
+    {
+        return {QString::fromLatin1(kChannelDragMime)};
+    }
+
+    QMimeData *mimeData(const QModelIndexList &indexes) const override
+    {
+        QList<DragChannel> channels;
+        for (const QModelIndex &idx : indexes) {
+            if (idx.isValid() && idx.column() == 0) {
+                collectDragChannels(itemFromIndex(idx), channels);
+            }
+        }
+        if (channels.isEmpty()) {
+            return nullptr;
+        }
+        auto *mime = new QMimeData;
+        mime->setData(QString::fromLatin1(kChannelDragMime),
+                      encodeDragChannels(channels));
+        return mime;
+    }
+};
 } // namespace
 
 // QTreeView subclass that paints the branch indicator itself. Qt's
@@ -46,6 +120,12 @@ constexpr int RoleChCode    = Qt::UserRole + 12; // channel internal code (C...)
 class DeviceTreeView::BranchTreeView : public QTreeView {
 public:
     explicit BranchTreeView(QWidget *parent = nullptr) : QTreeView(parent) {}
+
+protected:
+public:
+    // 单击一行（目录行=展开收起 / 通道行=选中）。std::function 而非信号：
+    // BranchTreeView 定义在 .cpp 里，没有 moc。
+    std::function<void(const QModelIndex &)> onRowClicked;
 
 protected:
     void drawBranches(QPainter *painter, const QRect &rect,
@@ -89,6 +169,8 @@ protected:
     void mousePressEvent(QMouseEvent *event) override
     {
         const QModelIndex idx = indexAt(event->pos());
+        m_pressIdx = QModelIndex();
+        m_moved = false;
         if (idx.isValid() && model() && model()->hasChildren(idx)
             && event->pos().x() < branchIndentRight(idx)) {
             // Toggle immediately; the platform style used by the base class
@@ -96,7 +178,36 @@ protected:
             setExpanded(idx, !isExpanded(idx));
             return;
         }
+        if (idx.isValid() && event->button() == Qt::LeftButton) {
+            m_pressIdx = idx;
+            m_pressPos = event->pos();
+        }
         QTreeView::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (m_pressIdx.isValid()
+            && (event->pos() - m_pressPos).manhattanLength()
+                   > QApplication::startDragDistance()) {
+            m_moved = true; // 变成拖拽了，松开时不再算单击
+        }
+        QTreeView::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        const QModelIndex idx = indexAt(event->pos());
+        QTreeView::mouseReleaseEvent(event);
+        // 行单击回调。不用 QTreeView::clicked：开着拖拽时基类对短按的 clicked
+        // 不可靠（这正是目录曾被改成双击展开的根因）。按下/松开同一行、
+        // 没有拖动、左键 —— 即视为一次单击。
+        if (!m_moved && m_pressIdx.isValid() && idx == m_pressIdx
+            && event->button() == Qt::LeftButton && onRowClicked) {
+            onRowClicked(m_pressIdx);
+        }
+        m_pressIdx = QModelIndex();
+        m_moved = false;
     }
 
 private:
@@ -114,27 +225,16 @@ private:
     {
         return (branchDepth(index) + 1) * indentation();
     }
+
+    QModelIndex m_pressIdx;   // 按下时所在的行
+    QPoint m_pressPos;
+    bool m_moved = false;     // 按下后移动超阈值 → 视为拖拽
 };
 
 DeviceTreeView::DeviceTreeView(QWidget *parent)
     : QWidget(parent)
 {
     setObjectName(QStringLiteral("LeftPanel"));
-
-    auto *headerRow = new QHBoxLayout;
-    headerRow->setContentsMargins(0, 0, 0, 0);
-    headerRow->setSpacing(6);
-    auto *header = new QLabel(tr("资源目录"), this);
-    header->setObjectName(QStringLiteral("PanelHeader"));
-    header->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
-    headerRow->addWidget(header);
-    headerRow->addStretch(1);
-    m_header = new QLabel(this);
-    m_header->setObjectName(QStringLiteral("TreeCount"));
-    m_header->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    m_header->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
-    m_header->setText(tr("0 通道在线"));
-    headerRow->addWidget(m_header);
 
     m_filter = new QLineEdit(this);
     m_filter->setObjectName(QStringLiteral("SearchBox"));
@@ -146,7 +246,7 @@ DeviceTreeView::DeviceTreeView(QWidget *parent)
     connect(m_groupPill, &PillSegment::currentGroupChanged,
             this, &DeviceTreeView::currentGroupChanged);
 
-    m_model = new QStandardItemModel(this);
+    m_model = new ChannelItemModel(this);
     m_model->setHorizontalHeaderLabels({tr("组织目录")});
 
     m_view = new BranchTreeView(this);
@@ -159,6 +259,11 @@ DeviceTreeView::DeviceTreeView(QWidget *parent)
     m_view->setIndentation(16);
     m_view->setAnimated(true);
     m_view->setExpandsOnDoubleClick(false);
+    // Drag channels / whole directory folders onto a video pane. Double-click
+    // (activated) starts playback; a single click only selects the row.
+    m_view->setDragEnabled(true);
+    m_view->setDragDropMode(QAbstractItemView::DragOnly);
+    m_view->setDefaultDropAction(Qt::CopyAction);
 
     // The branch column is painted by BranchTreeView::drawBranches() so the
     // chevrons render reliably under Fusion + the global theme.qss. Disable
@@ -170,7 +275,6 @@ DeviceTreeView::DeviceTreeView(QWidget *parent)
     auto *vl = new QVBoxLayout(this);
     vl->setContentsMargins(12, 10, 10, 10);
     vl->setSpacing(8);
-    vl->addLayout(headerRow);
     vl->addWidget(m_filter);
     vl->addWidget(m_groupPill);
     vl->addWidget(m_view, 1);
@@ -200,22 +304,19 @@ DeviceTreeView::DeviceTreeView(QWidget *parent)
                               Qt::LeftButton, Qt::NoModifier);
             QMouseEvent release(QEvent::MouseButtonRelease, click, Qt::LeftButton,
                                 Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(m_view, &press);
-            QApplication::sendEvent(m_view, &release);
+            // 真实鼠标事件发给 viewport，由 QAbstractScrollArea 转发到 view；
+            // 直接发给 view 本体不会走 mousePress/Release 处理链。
+            QApplication::sendEvent(m_view->viewport(), &press);
+            QApplication::sendEvent(m_view->viewport(), &release);
         });
     }
 
     connect(m_filter, &QLineEdit::textChanged, this, &DeviceTreeView::applyFilter);
-    connect(m_view, &QTreeView::clicked, this, &DeviceTreeView::onActivated);
+    // 单击：目录行展开/收起（也可点箭头），通道行只表示选中。
+    // 双击/回车：通道播放。展开不再依赖双击，符合常见目录操作习惯。
+    m_view->onRowClicked = [this](const QModelIndex &idx) { onClicked(idx); };
     connect(m_view, &QTreeView::activated, this, &DeviceTreeView::onActivated);
     connect(m_view, &QTreeView::expanded, this, &DeviceTreeView::onExpanded);
-}
-
-void DeviceTreeView::setHeaderSuffix(const QString &text)
-{
-    if (m_header) {
-        m_header->setText(text);
-    }
 }
 
 int DeviceTreeView::channelCount(QStandardItem *item) const
@@ -236,16 +337,13 @@ int DeviceTreeView::channelCount(QStandardItem *item) const
 
 void DeviceTreeView::refreshHeaderCount()
 {
-    int n = 0;
-    for (int i = 0; i < m_model->rowCount(); ++i) {
-        n += channelCount(m_model->item(i));
+    // No separate title/badge row any more: the online-channel count lives
+    // right after the synthetic root group's name, e.g. "根资源组  (12)".
+    if (!m_rootItem) {
+        return;
     }
-    setHeaderSuffix(tr("%1 通道在线").arg(n));
-    // Keep the row aligned: Qt centres a QLabel vertically only when its
-    // heightForWidth policy allows it to shrink to the font's line height.
-    if (m_header) {
-        m_header->adjustSize();
-    }
+    int n = channelCount(m_rootItem);
+    m_rootItem->setText(tr("根资源组  (%1)").arg(n));
 }
 
 void DeviceTreeView::setRootNodes(const QList<DeviceNode> &nodes)
@@ -264,6 +362,7 @@ void DeviceTreeView::setRootNodes(const QList<DeviceNode> &nodes)
     root->setData(false, RoleLoading);
     root->setIcon(icons::folder(true));
     m_model->appendRow(root);
+    m_rootItem = root;
 
     if (nodes.isEmpty()) {
         auto *empty = new QStandardItem(tr("（暂无组织）"));
@@ -372,7 +471,7 @@ void DeviceTreeView::requestChildren(QStandardItem *item)
     emit childrenNeeded(id);
 }
 
-void DeviceTreeView::onActivated(const QModelIndex &index)
+void DeviceTreeView::onClicked(const QModelIndex &index)
 {
     if (!index.isValid()) {
         return;
@@ -383,20 +482,43 @@ void DeviceTreeView::onActivated(const QModelIndex &index)
     }
     const QString type = item->data(RoleType).toString();
     if (type == QLatin1String("channel")) {
-        ChannelRef ref;
-        ref.resourceId = item->data(RoleRes).toString();
-        ref.deviceId = item->data(RoleDev).toString();
-        ref.channelId = item->data(RoleCh).toString();
-        ref.deviceCode = item->data(RoleDevCode).toString();
-        ref.channelCode = item->data(RoleChCode).toString();
-        emit channelActivated(ref, item->data(RoleName).toString(),
-                              item->data(RolePtz).toBool());
-    } else if (type == QLatin1String("group")) {
+        // 单击通道只选中；预览播放 / 回放选源由上层按模式决定。
+        const ChannelRef ref = channelRefFromItem(item);
+        if (ref.isValid()) {
+            emit channelClicked(ref, item->data(RoleName).toString(),
+                                item->data(RolePtz).toBool());
+        }
+        return;
+    }
+    if (type == QLatin1String("group")) {
+        // 目录行单击即展开/收起，首次展开时懒加载子节点。
         if (!item->data(RoleLoaded).toBool() && !item->data(RoleLoading).toBool()) {
             requestChildren(item);
         }
         m_view->setExpanded(index, !m_view->isExpanded(index));
     }
+}
+
+void DeviceTreeView::onActivated(const QModelIndex &index)
+{
+    if (!index.isValid()) {
+        return;
+    }
+    QStandardItem *item = m_model->itemFromIndex(index);
+    if (!item) {
+        return;
+    }
+    // 只有通道响应双击/回车；目录行的展开收起已经在 onClicked 里处理，
+    // 这里再翻一次会让双击目录来回抖两下。
+    if (item->data(RoleType).toString() != QLatin1String("channel")) {
+        return;
+    }
+    const ChannelRef ref = channelRefFromItem(item);
+    if (!ref.isValid()) {
+        return;
+    }
+    emit channelActivated(ref, item->data(RoleName).toString(),
+                          item->data(RolePtz).toBool());
 }
 
 void DeviceTreeView::applyFilter(const QString &text)
