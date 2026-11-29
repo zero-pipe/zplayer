@@ -992,7 +992,7 @@ void PlayerWindow::buildUi()
                 if (ok) {
                     toastSuccess(tr("已采集样本，可在「AI 标注与训练」中查看"));
                 } else {
-                    toastInfo(tr("采集失败：需在播放状态且已有检测结果"));
+                    toastInfo(tr("采集失败：需在播放状态、已有检测结果，且目标类别在类别表中"));
                 }
             });
 

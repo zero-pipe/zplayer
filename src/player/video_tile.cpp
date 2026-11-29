@@ -587,13 +587,14 @@ void VideoTile::captureSample(const QString &reason)
         return;
     }
     DatasetStore &ds = DatasetStore::instance();
-    // Detections carry the model's own class index, which is only a COCO id for
-    // the bundled model. Project samples must reference the project class table,
-    // so resolve each box by label (and auto-register unseen classes, e.g. 安全帽
-    // coming from a freshly retrained model).
-    QVector<AnalysisBox> boxes = m_lastBoxes;
+    // 类别字典是受控词表：只有能映射到「项目类别表」的检测框才会进入样本，
+    // 未登记的检测（模型自带 COCO 类，如 chair/couch）只用于实时叠加显示，
+    // 不再自动注册进类别表——这是之前字典被杂类污染、无法清理的根因。
+    // 需要新类别时，在「管理类别」里手动添加（或重训模型后人工登记）。
+    QVector<AnalysisBox> boxes;
     const QVector<ClassDef> cls = ds.classes();
-    for (AnalysisBox &b : boxes) {
+    for (const AnalysisBox &srcBox : m_lastBoxes) {
+        AnalysisBox b = srcBox;
         bool matched = false;
         for (const ClassDef &c : cls) {
             if ((!b.label.isEmpty() && b.label.compare(c.name, Qt::CaseInsensitive) == 0)
@@ -604,27 +605,17 @@ void VideoTile::captureSample(const QString &reason)
                 break;
             }
         }
-        if (matched) {
-            continue;
-        }
-        if (ds.classIndex(b.classId) >= 0) {
+        if (!matched && ds.classIndex(b.classId) >= 0) {
             b.label = ds.className(b.classId);
-            continue;
+            matched = true;
         }
-        if (!b.label.isEmpty()) {
-            bool nonAscii = false;
-            for (const QChar ch : b.label) {
-                if (ch.unicode() > 0x7F) {
-                    nonAscii = true;
-                    break;
-                }
-            }
-            const int id = ds.addClass(nonAscii ? QString() : b.label,
-                                       nonAscii ? b.label : QString(), nullptr);
-            if (id >= 0) {
-                b.classId = id;
-            }
+        if (matched) {
+            boxes.append(b);
         }
+    }
+    if (boxes.isEmpty()) {
+        emit sampleCaptured(m_channel, false);
+        return;
     }
     const QString name = m_name.isEmpty() ? m_channel.channelId : m_name;
     const QString path = ds.newFramePath(name);

@@ -17,6 +17,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -1104,16 +1105,37 @@ QWidget *TrainingToolWindow::buildQcPage()
     refresh->setObjectName(QStringLiteral("GhostBtn"));
     auto *dirBtn = new QPushButton(tr("数据集目录…"), page);
     dirBtn->setObjectName(QStringLiteral("GhostBtn"));
+    auto *clearBtn = new QPushButton(tr("清空数据…"), page);
+    clearBtn->setObjectName(QStringLiteral("GhostBtn"));
+    clearBtn->setToolTip(tr("删除所有已采集的样本与标注（类别表保留）"));
     auto *exp = new QPushButton(tr("导出数据集并开始训练"), page);
     exp->setObjectName(QStringLiteral("PrimaryButton"));
     exp->setCursor(Qt::PointingHandCursor);
     foot->addWidget(refresh);
     foot->addWidget(dirBtn);
+    foot->addWidget(clearBtn);
     foot->addStretch(1);
     foot->addWidget(exp);
     v->addLayout(foot);
 
     connect(refresh, &QPushButton::clicked, this, &TrainingToolWindow::refreshQc);
+    connect(clearBtn, &QPushButton::clicked, this, [this]() {
+        const int n = DatasetStore::instance().count();
+        if (n == 0) {
+            return;
+        }
+        const auto ans = QMessageBox::warning(
+            this, tr("清空数据集"),
+            tr("将删除 %1 个样本及其标注、图片，类别表保留。此操作不可撤销，确定继续？").arg(n),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (ans != QMessageBox::Yes) {
+            return;
+        }
+        DatasetStore::instance().clear();
+        m_current = -1;
+        reload();
+        refreshQc();
+    });
     connect(dirBtn, &QPushButton::clicked, this, [this]() {
         const QString d = QFileDialog::getExistingDirectory(
             this, tr("选择数据集目录"), DatasetStore::instance().root());
