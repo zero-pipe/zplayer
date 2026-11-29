@@ -2,9 +2,10 @@
 <RCC version="1.0">
     <qresource prefix="/resources">
         <file>theme.qss</file>
-        <file>check.svg</file>
+        <!-- QSS 图标用 PNG：QtGui 内置 PNG 解码；本机 Qt 自编未含 SVG 插件。 -->
+        <file>check.png</file>
         <file>branch-closed.svg</file>
         <file>branch-open.svg</file>
-        <file>chevron-down.svg</file>
+        <file>chevron-down.png</file>
     </qresource>
 </RCC>

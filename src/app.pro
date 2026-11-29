@@ -3,6 +3,8 @@ TARGET = zero-player
 CONFIG += c++17
 CONFIG -= app_bundle
 
+# 注意：本机 Qt 自编时未包含 QtSvg，QSS 里不要引用 .svg（会静默失效），
+# 图标资源用 PNG（QtGui 内置 PNG 解码，不依赖插件）。
 QT += core gui widgets opengl network
 
 msvc {
