@@ -289,6 +289,15 @@ MpvMediaPlayer::MpvMediaPlayer(QObject *parent)
         // Resume as soon as the readahead window is filled instead of waiting
         // for the (now tiny) cache to reach an internal target.
         mpv_set_option_string(m_holder->h, "cache-pause-initial", "no");
+        // RTP reorder / jitter tolerance: hand explicit AVOptions to ffmpeg's
+        // RTSP/RTP demuxer. Over UDP, reorder_queue_size reorders out-of-order
+        // RTP packets by sequence number; max_delay (microseconds) bounds how
+        // long it will wait for a late packet, absorbing arrival jitter.
+        // For non-RTP sources (local mp4, flv) these keys are unknown and are
+        // ignored with a warning, so they are harmless everywhere else.
+        // Tune: lower max_delay for less latency, raise it for a jitterier link.
+        mpv_set_option_string(m_holder->h, "demuxer-lavf-o",
+                              "reorder_queue_size=1000,max_delay=500000");
         // Diagnostic profile (ZP_LOW_LATENCY=1): mirror what the web player
         // does with its 200ms jessibuca buffer so the two pipelines can be
         // compared on the same desktop machine.
