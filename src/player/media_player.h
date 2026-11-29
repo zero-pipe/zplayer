@@ -33,6 +33,23 @@ enum class HwDecode {
     Vaapi      // Linux
 };
 
+// ---------------------------------------------------------------------------
+// Picture fit / aspect mode
+//
+// How the picture is placed inside the render surface when the pane's shape
+// differs from the stream's. Fit is the recommended default: the picture is
+// scaled to fit entirely inside the pane (letterbox bars stay black), so
+// in-picture OSD (timestamps, channel ids in the corners) is never cropped
+// away. Stretch fills the pane ignoring the aspect; Ratio169 / Ratio43 force a
+// display aspect regardless of the stream's own.
+// ---------------------------------------------------------------------------
+enum class AspectMode {
+    Fit,       // object-fit: contain (default, keeps OSD visible)
+    Stretch,   // object-fit: fill (distorts to fill the pane)
+    Ratio169,  // force 16:9 display aspect (contain within the pane)
+    Ratio43    // force 4:3 display aspect (contain within the pane)
+};
+
 struct SubtitleSettings {
     bool enabled = true;
     QString externalFile;      // absolute path to an external subtitle file ("" = none)
@@ -182,6 +199,13 @@ public:
     virtual double position() const { return -1.0; }
     virtual double duration() const { return -1.0; }
 
+    // ---- Picture fit / aspect mode ----
+    // Applies the engine-neutral placement mode to the live stream and carries
+    // it into the next open(). Backends without placement control keep storing
+    // the value (aspectMode() reports it) but do not render differently.
+    void setAspectMode(AspectMode mode) { m_aspectMode = mode; applyAspectMode(); }
+    AspectMode aspectMode() const { return m_aspectMode; }
+
     // ---- Zoom / shaders (for ROI inspection and soft upscaling) ----
     //
     // Video crop: show only the given part of the picture, scaled up to fill
@@ -255,7 +279,12 @@ protected:
     // setVideoSettings(); default is a no-op.
     virtual void applyVideoSettings() {}
 
+    // Backends override to push m_aspectMode into their engine (mpv: panscan /
+    // keepaspect / video-aspect-override). Called by setAspectMode().
+    virtual void applyAspectMode() {}
+
     VideoSettings m_settings;
+    AspectMode m_aspectMode = AspectMode::Fit;
     IVideoFrameSink *m_frameSink = nullptr;
 
 private:

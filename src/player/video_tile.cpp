@@ -714,6 +714,41 @@ void VideoTile::buildControlBar()
     m_snapBtn->setToolTip(tr("抓图"));
     connect(m_snapBtn, &QToolButton::clicked, this, &VideoTile::takeSnapshot);
 
+    // ---- picture fit / aspect: 自适应(默认, 保留黑边完整OSD) / 铺满 / 16:9 / 4:3
+    // 位置：底部条右侧、单画面(全屏)按钮左侧，向上弹出菜单。
+    m_ratioBtn = makeBtn(tr("画面比例"));
+    dressBtn(m_ratioBtn, icons::AspectFit);
+    m_ratioBtn->setToolTip(tr("画面比例"));
+    m_ratioBtn->setPopupMode(QToolButton::InstantPopup);
+    m_ratioMenu = new QMenu(m_ratioBtn);
+    m_ratioBtn->setMenu(m_ratioMenu);   // InstantPopup: the menu IS the action
+    struct RatioItem { const char *label; AspectMode mode; };
+    const RatioItem ratioItems[] = {
+        {"自适应 (推荐)", AspectMode::Fit},
+        {"铺满窗口",      AspectMode::Stretch},
+        {"16:9",          AspectMode::Ratio169},
+        {"4:3",           AspectMode::Ratio43},
+    };
+    auto *ratioGroup = new QActionGroup(m_ratioMenu);
+    ratioGroup->setExclusive(true);
+    for (const RatioItem &item : ratioItems) {
+        QAction *a = m_ratioMenu->addAction(QString::fromUtf8(item.label));
+        a->setCheckable(true);
+        a->setData(int(item.mode));
+        ratioGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, item]() {
+            setAspectMode(item.mode);
+            emit statusMessage(m_channel, tr("画面比例：%1").arg(
+                item.mode == AspectMode::Fit    ? tr("自适应")
+              : item.mode == AspectMode::Stretch? tr("铺满窗口")
+              : item.mode == AspectMode::Ratio169 ? QStringLiteral("16:9")
+                                                    : QStringLiteral("4:3")));
+        });
+    }
+    m_aspectMode = AspectMode(qBound(0,
+        QSettings().value(QStringLiteral("player/aspectMode"), 0).toInt(), 3));
+    setAspectMode(m_aspectMode);   // apply to the engine + sync menu checks
+
     m_evidenceBtn = makeBtn(tr("导证据"));
     dressBtn(m_evidenceBtn, icons::Export);
     m_evidenceBtn->setToolTip(tr("导证据"));
@@ -753,6 +788,8 @@ void VideoTile::buildControlBar()
     row->addWidget(m_denoiseBtn);
     addSep();
     row->addWidget(m_snapBtn);
+    addSep();
+    row->addWidget(m_ratioBtn);
 
     auto *maxBtn = new QToolButton(m_footer);
     maxBtn->setObjectName(QStringLiteral("BarBtn"));
@@ -950,6 +987,20 @@ void VideoTile::setSpeed(double speed)
         return;
     }
     m_player->setSpeed(speed);
+}
+
+void VideoTile::setAspectMode(zp::AspectMode mode)
+{
+    m_aspectMode = mode;
+    if (m_player) {
+        m_player->setAspectMode(mode);
+    }
+    QSettings().setValue(QStringLiteral("player/aspectMode"), int(mode));
+    if (m_ratioMenu) {
+        for (QAction *a : m_ratioMenu->actions()) {
+            a->setChecked(a->data().toInt() == int(mode));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

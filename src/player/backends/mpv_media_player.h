@@ -4,6 +4,7 @@
 #include "player/media_player.h"
 
 #include <QPointer>
+#include <QTimer>
 
 namespace zp {
 
@@ -66,6 +67,7 @@ public:
 
 protected:
     void applyVideoSettings() override;
+    void applyAspectMode() override;
 
 private slots:
     void onMpvEvents();
@@ -87,6 +89,7 @@ public:
 private:
     Renderer *m_renderer = nullptr;
     MpvHolder *m_holder = nullptr;
+    QTimer *m_latencyTimer = nullptr;   // ZP_LATENCY_TRACE=1 diagnostics
     MediaState m_state = MediaState::Idle;
     bool m_renderReady = false;  // mpv_render_context created
     QString m_pendingUrl;        // URL waiting for the render context

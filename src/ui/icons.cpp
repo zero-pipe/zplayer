@@ -376,6 +376,13 @@ QPixmap glyph(Glyph g, const QColor &color, int size)
         path.lineTo(14.5, 4.5); path.lineTo(15.5, 7);
         path.addEllipse(QPointF(12, 13), 3.2, 3.2);
         break;
+    case AspectFit:
+        // Outer frame (dashed, the pane) with an inner filled rect (the
+        // picture fitted inside it): 画面比例 / 自适应.
+        path.moveTo(4, 3); path.lineTo(20, 3); path.moveTo(4, 21); path.lineTo(20, 21);
+        path.moveTo(3, 4); path.lineTo(3, 20); path.moveTo(21, 4); path.lineTo(21, 20);
+        path.addRoundedRect(QRectF(6, 8, 12, 8), 1.5, 1.5);
+        break;
     case VolumeOn:
         // Speaker cone + two sound arcs.
         path.moveTo(3.5, 9.5);  path.lineTo(7.0, 9.5);

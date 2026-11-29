@@ -39,6 +39,7 @@ enum Glyph {
     VolumeOn,    // speaker with sound arcs: 有声
     VolumeOff,   // crossed-out speaker: 静音
     SampleFrame, // sample box + centre crosshair: 采集样本
+    AspectFit,   // frame + inner fit rect: 画面比例
     Person,      // head + shoulders: 检查目标·人
     Car,         // car silhouette: 检查目标·车
     Dog,         // dog head with floppy ears: 检查目标·狗

@@ -12,8 +12,10 @@
 #include <QByteArray>
 #include <QDebug>
 #include <QTimer>
+#include <QDateTime>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStringList>
 
@@ -247,10 +249,10 @@ MpvMediaPlayer::MpvMediaPlayer(QObject *parent)
         mpv_set_option_string(m_holder->h, "terminal", "no");
         mpv_set_option_string(m_holder->h, "keep-open", "yes");
         mpv_set_option_string(m_holder->h, "hwdec", "auto-safe");
-        // Fill the tile: the picture is scaled up until it covers the whole
-        // render surface and the overflow is cropped, so no letterbox bars
-        // remain inside a pane whose aspect differs from the stream.
-        mpv_set_option_string(m_holder->h, "panscan", "1.0");
+        // Picture placement comes from applyAspectMode() below. The default is
+        // Fit (contain): the picture is scaled to fit entirely inside the pane
+        // with black bars, so in-picture OSD (timestamps, channel ids) is never
+        // cropped away. Users can switch to stretch / 16:9 / 4:3 per tile.
 
         // --- Live latency budget ---
         // mpv's stock defaults (demuxer-readahead-secs=1 + cache-secs=auto)
@@ -270,6 +272,20 @@ MpvMediaPlayer::MpvMediaPlayer(QObject *parent)
         // Resume as soon as the readahead window is filled instead of waiting
         // for the (now tiny) cache to reach an internal target.
         mpv_set_option_string(m_holder->h, "cache-pause-initial", "no");
+        // Diagnostic profile (ZP_LOW_LATENCY=1): mirror what the web player
+        // does with its 200ms jessibuca buffer so the two pipelines can be
+        // compared on the same desktop machine.
+        if (qEnvironmentVariableIsSet("ZP_LOW_LATENCY")) {
+            mpv_set_option_string(m_holder->h, "rtsp-transport", "tcp");
+            mpv_set_option_string(m_holder->h, "demuxer-readahead-secs", "0.1");
+            mpv_set_option_string(m_holder->h, "cache-secs", "0.3");
+            mpv_set_option_string(m_holder->h, "audio-buffer", "0.1");
+        }
+        // Diagnostic: the web player never decodes audio (hasAudio:false), so
+        // this reproduces that for a like-for-like comparison.
+        if (qEnvironmentVariableIsSet("ZP_NO_AUDIO")) {
+            mpv_set_option_string(m_holder->h, "audio", "no");
+        }
 
         mpv_initialize(m_holder->h);
         mpv_observe_property(m_holder->h, 0, "time-pos", MPV_FORMAT_DOUBLE);
@@ -287,7 +303,55 @@ MpvMediaPlayer::MpvMediaPlayer(QObject *parent)
         if (qEnvironmentVariableIsSet("ZP_AI_TRACE")) {
             mpv_request_log_messages(m_holder->h, "info");
         }
+        // Latency diagnostics (ZP_LATENCY_TRACE=1): once a second print how
+        // much the client itself is buffering. The difference to the browser
+        // player shows up here as demuxer cache depth / audio buffer.
+        if (qEnvironmentVariableIsSet("ZP_LATENCY_TRACE")) {
+            m_latencyTimer = new QTimer(this);
+            m_latencyTimer->setInterval(1000);
+            connect(m_latencyTimer, &QTimer::timeout, this, [this]() {
+                if (!m_holder || !m_holder->h) {
+                    return;
+                }
+                double cacheSecs = 0.0, audioDelay = 0.0;
+                int64_t buffering = 0, dropped = 0, mistimed = 0, voDelayed = 0;
+                double pos = -1.0;
+                mpv_get_property(m_holder->h, "time-pos", MPV_FORMAT_DOUBLE, &pos);
+                mpv_get_property(m_holder->h, "demuxer-cache-duration",
+                                 MPV_FORMAT_DOUBLE, &cacheSecs);
+                mpv_get_property(m_holder->h, "cache-buffering-state",
+                                 MPV_FORMAT_INT64, &buffering);
+                mpv_get_property(m_holder->h, "audio-delay", MPV_FORMAT_DOUBLE, &audioDelay);
+                mpv_get_property(m_holder->h, "decoder-frame-drop-count",
+                                 MPV_FORMAT_INT64, &dropped);
+                mpv_get_property(m_holder->h, "mistimed-frame-count",
+                                 MPV_FORMAT_INT64, &mistimed);
+                mpv_get_property(m_holder->h, "vo-delayed-frame-count",
+                                 MPV_FORMAT_INT64, &voDelayed);
+                qInfo("[latency] ts=%lld cache=%.2fs buffering=%d%% audio-delay=%.3fs "
+                      "drops=%d mistimed=%d vo-delayed=%d pos=%.3f",
+                      static_cast<long long>(QDateTime::currentMSecsSinceEpoch()),
+                      cacheSecs, int(buffering), audioDelay,
+                      int(dropped), int(mistimed), int(voDelayed), pos);
+                // ZP_LAT_SNAP=<dir>: dump the frame mpv is showing right now.
+                // Together with a burned-in timecode this gives an exact
+                // end-to-end latency without screen-capture or z-order
+                // problems.
+                if (!qEnvironmentVariableIsEmpty("ZP_LAT_SNAP") && pos >= 0.0) {
+                    const QString dir = qEnvironmentVariable("ZP_LAT_SNAP");
+                    const QString file = QStringLiteral("%1/snap_%2.png")
+                        .arg(dir)
+                        .arg(QDateTime::currentMSecsSinceEpoch());
+                    const QByteArray path = QFile::encodeName(file);
+                    const char *cmd[] = {"screenshot-to-file", path.constData(),
+                                         "video", nullptr};
+                    mpv_command(m_holder->h, cmd);
+                }
+            });
+            m_latencyTimer->start();
+        }
         applyVideoSettings();  // push defaults before the first loadfile
+        applyAspectMode();     // picture placement (Fit default) before the first loadfile
     }
 
     m_renderer = new Renderer(this);
@@ -750,6 +814,36 @@ double MpvMediaPlayer::duration() const
         return -1.0;
     }
     return d;
+}
+
+// Map the engine-neutral picture placement mode onto mpv properties. All three
+// are live properties, so the change takes effect on the current stream right
+// away and persists into the next loadfile(). Setting them before
+// mpv_initialize() (see the constructor) works as option defaults.
+void MpvMediaPlayer::applyAspectMode()
+{
+    if (!m_holder || !m_holder->h) {
+        return;
+    }
+    mpv_handle *h = m_holder->h;
+    // Fit: keep aspect, letterbox (panscan 0). Stretch: ignore the aspect and
+    // distort the picture to cover the whole pane. Ratio169/43: keep aspect but
+    // override the source's display aspect before letterboxing.
+    const char *keepaspect = "yes";
+    const char *override_ = "no";
+    switch (m_aspectMode) {
+    case AspectMode::Stretch:   keepaspect = "no"; break;
+    case AspectMode::Ratio169:  override_ = "16/9"; break;
+    case AspectMode::Ratio43:   override_ = "4/3"; break;
+    case AspectMode::Fit:
+    default: break;
+    }
+    mpv_set_property_string(h, "panscan", "0.0");
+    mpv_set_property_string(h, "keepaspect", keepaspect);
+    mpv_set_property_string(h, "video-aspect-override", override_);
+    // Placement changed, so any cached letterbox rect is stale; mpv pushes a
+    // fresh osd-dimensions event on its own.
+    m_videoRectPx = QRectF();
 }
 
 // Map the engine-neutral settings onto libmpv properties. Most of these are

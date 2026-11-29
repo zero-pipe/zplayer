@@ -58,6 +58,12 @@ public:
     void stop();
     void setSelected(bool selected);
 
+    // ---- Picture fit / aspect ----
+    // Placement of the picture inside the pane (自适应 / 铺满 / 16:9 / 4:3).
+    // The chosen mode is persisted as the default for new tiles.
+    void setAspectMode(zp::AspectMode mode);
+    zp::AspectMode aspectMode() const { return m_aspectMode; }
+
     // Apply engine-neutral video settings (hwdec / subtitles / filters) to this
     // tile's engine. Safe before or during playback.
     void applyVideoSettings(const VideoSettings &settings);
@@ -216,6 +222,9 @@ private:
     QFrame *m_selRing = nullptr;        // accent ring marking the active tile
     QToolButton *m_muteBtn = nullptr;    // audio on/off for this stream
     bool m_muted = false;
+    QToolButton *m_ratioBtn = nullptr;   // picture fit / aspect mode
+    QMenu *m_ratioMenu = nullptr;
+    AspectMode m_aspectMode = AspectMode::Fit;
     QWidget *m_footer = nullptr;        // bottom player action bar
     QWidget *m_aiBar = nullptr;         // top floating AI analysis bar
 

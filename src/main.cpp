@@ -11,6 +11,7 @@
 #include "train/dataset_store.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QScreen>
@@ -146,6 +147,10 @@ private:
         }
         QTimer::singleShot(delayMs, this, [this, path]() {
             if (QWidget *w = shotTarget()) {
+                // Timestamp so latency tests can line the screenshot up with
+                // the wall clock (burned-in timecode vs this instant).
+                qInfo("[shot] ts=%lld", static_cast<long long>(
+                                             QDateTime::currentMSecsSinceEpoch()));
                 w->grab().save(path, "PNG");
             }
         });
