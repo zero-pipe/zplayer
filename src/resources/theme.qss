@@ -116,7 +116,7 @@ QCheckBox::indicator:checked {
        deployment), which otherwise looks like the checkbox does nothing. */
     background: %accent%;
     border-color: %accent%;
-    image: url(:/resources/check.svg);
+    image: url(:/resources/check.png);
 }
 
 /* ---------------- Player window ---------------- */
@@ -209,7 +209,7 @@ QDateEdit#PlaybackDateEdit:focus, QTimeEdit#PlaybackTimeEdit:focus {
 }
 QDateEdit#PlaybackDateEdit::drop-down { border: none; width: 18px; }
 QDateEdit#PlaybackDateEdit::down-arrow {
-    image: url(:/resources/chevron-down.svg);
+    image: url(:/resources/chevron-down.png);
     width: 9px;
     height: 9px;
 }
@@ -807,12 +807,12 @@ QToolButton#BarBtn::menu-button {
     width: 13px;
 }
 QToolButton#BarBtn::menu-arrow {
-    image: url(:/resources/chevron-down.svg);
+    image: url(:/resources/chevron-down.png);
     width: 9px;
     height: 9px;
 }
 QToolButton#BarBtn::menu-indicator {
-    image: url(:/resources/chevron-down.svg);
+    image: url(:/resources/chevron-down.png);
     width: 9px;
     height: 9px;
     subcontrol-position: right center;
@@ -1312,11 +1312,11 @@ QWidget#AnnoFoot {
     border-top: 1px solid %border%;
 }
 QComboBox#ParamCombo::down-arrow {
-    image: url(:/resources/chevron-down.svg);
+    image: url(:/resources/chevron-down.png);
     width: 10px;
     height: 10px;
 }
-QComboBox#ParamCombo::down-arrow:on { image: url(:/resources/chevron-down.svg); }
+QComboBox#ParamCombo::down-arrow:on { image: url(:/resources/chevron-down.png); }
 
 /* Collapsed right dock: slim vertical strip that re-opens the panel */
 QToolButton#DockReopen {
